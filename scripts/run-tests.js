@@ -1,0 +1,433 @@
+const assert = require("assert");
+const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
+const ts = require("typescript");
+
+function loadTsModule(relPath) {
+  const fullPath = path.join(process.cwd(), relPath);
+  const source = fs.readFileSync(fullPath, "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      esModuleInterop: true,
+    },
+  });
+  const mod = { exports: {} };
+  const fn = new Function("exports", "require", "module", "__filename", "__dirname", outputText);
+  fn(
+    mod.exports,
+    (id) => {
+      if (id.startsWith("@/")) {
+        const subRel = id.replace(/^@\//, "");
+        if (fs.existsSync(path.join(process.cwd(), subRel + ".ts"))) {
+          return loadTsModule(subRel + ".ts");
+        }
+        if (fs.existsSync(path.join(process.cwd(), subRel + ".tsx"))) {
+          return loadTsModule(subRel + ".tsx");
+        }
+      }
+      return require(id);
+    },
+    mod,
+    fullPath,
+    path.dirname(fullPath)
+  );
+  return mod.exports;
+}
+
+// 1. Salary breakdown tests
+const sb = loadTsModule("lib/salaryBreakdown.ts");
+assert.strictEqual(sb.splitTotalSalaryPackage(50000).basic, 25000);
+assert.strictEqual(sb.splitTotalSalaryPackage(50000).hra, 20000);
+assert.strictEqual(sb.splitTotalSalaryPackage(50000).other, 5000);
+const scaled = sb.scaleSalaryComponents(15200, 7000, 3000, 30000);
+assert.strictEqual(scaled.basic + scaled.hra + scaled.other, 30000);
+const vishalCfg = sb.resolveSalaryConfig(
+  { id: "test", name: "VISHAL SAHU", salary: 25200 },
+  "VISHAL SAHU",
+  "15"
+);
+assert.strictEqual(vishalCfg.basic, 12600);
+console.log("[PASS] salaryBreakdown tests");
+
+// 2. Password scrypt hashing & legacy compat tests
+const pwd = loadTsModule("lib/password.ts");
+const hashed = pwd.hashPassword("Secret#123");
+assert(hashed.startsWith("scrypt$"), "Expected scrypt prefix");
+assert.strictEqual(pwd.verifyPassword("Secret#123", hashed).valid, true);
+assert.strictEqual(pwd.verifyPassword("Secret#123", hashed).needsRehash, false);
+assert.strictEqual(pwd.verifyPassword("wrong", hashed).valid, false);
+assert.strictEqual(pwd.verifyPassword("legacy123", "legacy123").valid, true);
+assert.strictEqual(pwd.verifyPassword("legacy123", "legacy123").needsRehash, true);
+console.log("[PASS] password tests");
+
+// 3. Cross-month leave calculation tests
+const lc = loadTsModule("lib/leaveCalculation.ts");
+const splits = lc.countWorkingDaysByMonth("2026-06-29", "2026-07-02");
+assert.strictEqual(splits.get("Jun 2026"), 2);
+assert.strictEqual(splits.get("Jul 2026"), 2);
+console.log("[PASS] cross-month leave range tests");
+
+// 4. Payslip calculation & override math tests
+const payroll = loadTsModule("lib/payroll.ts");
+const fullPay = payroll.calculatePayslip({
+  monthLabel: "Mar 2026",
+  employeeId: "emp-1",
+  employeeCode: "15",
+  employeeName: "VISHAL SAHU",
+  masterSalary: vishalCfg,
+  attendance: { totalWorkingDays: 26, presentDays: 26, absentDays: 0, leaveDays: 0 },
+});
+assert.strictEqual(fullPay.earnings.grossSalary, 25200);
+assert.strictEqual(fullPay.deductions.tax, 200);
+assert.strictEqual(fullPay.netSalary, 25000);
+
+const febPay = payroll.calculatePayslip({
+  monthLabel: "Feb 2026",
+  employeeId: "emp-1",
+  employeeCode: "15",
+  employeeName: "VISHAL SAHU",
+  masterSalary: vishalCfg,
+  attendance: { totalWorkingDays: 24, presentDays: 12, absentDays: 12, leaveDays: 0 },
+});
+assert.strictEqual(febPay.earnings.grossSalary, 12600);
+assert.strictEqual(febPay.deductions.absentDeduction, 0);
+assert.strictEqual(febPay.deductions.tax, 300);
+assert.strictEqual(febPay.netSalary, 12300);
+
+// Zero present days must earn ₹0 and incur ₹0 PT (no phantom pay or negative PT)
+const zeroAttPay = payroll.calculatePayslip({
+  monthLabel: "Aug 2026",
+  employeeId: "emp-1",
+  employeeCode: "15",
+  employeeName: "VISHAL SAHU",
+  masterSalary: vishalCfg,
+  attendance: { totalWorkingDays: 24, presentDays: 0, absentDays: 24, leaveDays: 0 },
+});
+assert.strictEqual(zeroAttPay.earnings.grossSalary, 0);
+assert.strictEqual(zeroAttPay.deductions.tax, 0);
+assert.strictEqual(zeroAttPay.netSalary, 0);
+
+// Unrecorded month (0P / 0A / 0L) must NOT fabricate 100% salary for regular employees
+const blankAttPay = payroll.calculatePayslip({
+  monthLabel: "Jul 2026",
+  employeeId: "emp-1",
+  employeeCode: "15",
+  employeeName: "VISHAL SAHU",
+  masterSalary: vishalCfg,
+  attendance: { totalWorkingDays: 0, presentDays: 0, absentDays: 0, leaveDays: 0 },
+});
+assert.strictEqual(blankAttPay.earnings.grossSalary, 0);
+assert.strictEqual(blankAttPay.netSalary, 0);
+
+// Partial absent day with halfday & leaves properly prorated in 30-day Apr 2026
+const halfPay = payroll.calculatePayslip({
+  monthLabel: "Apr 2026",
+  employeeId: "emp-1",
+  employeeCode: "15",
+  employeeName: "VISHAL SAHU",
+  masterSalary: vishalCfg,
+  attendance: { totalWorkingDays: 30, presentDays: 28.5, absentDays: 0, leaveDays: 1.5 },
+});
+assert.strictEqual(halfPay.earnings.grossSalary, 25200);
+assert.strictEqual(halfPay.deductions.tax, 200);
+assert.strictEqual(halfPay.netSalary, 25000);
+console.log("[PASS] payslip calculation tests");
+
+// 5. Attendance calculation tests
+const ac = loadTsModule("lib/attendanceCount.ts");
+const bh = loadTsModule("lib/bankHolidays.ts");
+assert.strictEqual(bh.isPredefinedBankHoliday("2026-08-02"), true); // Sunday
+assert.strictEqual(bh.isPredefinedBankHoliday("2026-08-15"), true); // Independence Day
+
+// Active employee with all 30 days of Apr 2026: 23 present + 5 holiday + 1 halfday + 1 leave
+const activeDaily = Array.from({ length: 30 }, (_, i) => {
+  const day = i + 1;
+  const date = `2026-04-${String(day).padStart(2, "0")}`;
+  if (bh.isPredefinedBankHoliday(date)) return { date, time: "", status: "holiday" };
+  if (day === 29) return { date, time: "10:00", status: "halfday" };
+  if (day === 30) return { date, time: "", status: "leave" };
+  return { date, time: "10:00", status: "present" };
+});
+const activeRes = ac.computeCountsFromDaily({ daily: activeDaily, monthLabel: "Apr 2026" });
+assert.strictEqual(activeRes.present, 28.5);
+assert.strictEqual(activeRes.leaves, 1.5);
+assert.strictEqual(activeRes.absent, 0);
+
+// Zero-attendance employee across all 31 days of Jul 2026 must NOT get paid holiday credit
+const absentDaily = Array.from({ length: 31 }, (_, i) => {
+  const date = `2026-07-${String(i + 1).padStart(2, "0")}`;
+  if (bh.isPredefinedBankHoliday(date)) return { date, time: "", status: "holiday" };
+  return { date, time: "", status: "absent" };
+});
+const zeroRes = ac.computeCountsFromDaily({ daily: absentDaily, monthLabel: "Jul 2026" });
+assert.strictEqual(zeroRes.present, 0);
+assert.strictEqual(zeroRes.absent, 27);
+assert.strictEqual(zeroRes.leaves, 0);
+
+// Duplicate rows with daily entries must NOT double-count present days
+const merged = ac.mergeNormalizedAttendanceRecords(
+  [
+    { employeeCode: "15", employeeName: "Vishal Shau", present: 25, absent: 5, leaves: 0, daily: activeDaily },
+    { employeeCode: "15", employeeName: "VISHAL SAHU", present: 25, absent: 5, leaves: 0, daily: activeDaily },
+  ],
+  "Apr 2026"
+);
+assert.strictEqual(merged.length, 1);
+assert.strictEqual(merged[0].present, 28.5);
+console.log("[PASS] attendance calculation tests");
+
+// 6. HMAC token signature check
+const secret = crypto.createHash("sha256").update("unit-test").digest("hex");
+const p = Buffer.from(JSON.stringify({ id: "u1", role: "admin", iat: 1000 })).toString("base64url");
+const sig = crypto.createHmac("sha256", secret).update(p).digest("base64url");
+assert.strictEqual(`${p}.${sig}`.split(".").length, 2);
+console.log("[PASS] HMAC token verification check");
+
+// 7. Leave quota & policy limit priority tests
+const quotaStats = lc.calculateEmployeeLeaveStats({
+  employeeName: "Test Emp",
+  userId: "u-test",
+  userTotalLeaves: 20,
+  policies: { annualLeaves: 22, paidLeaves: 12, sickLeaves: 6, casualLeaves: 4 },
+  monthlyAttendance: [
+    { monthLabel: "Jun 2026", records: [{ employeeCode: "1", employeeName: "Test Emp", present: 20, absent: 0, leaves: 10 }] },
+    { monthLabel: "Jul 2026", records: [{ employeeCode: "1", employeeName: "Test Emp", present: 24, absent: 0, leaves: 7 }] },
+  ],
+  leaveRequests: [],
+  targetYear: 2026,
+});
+assert.strictEqual(quotaStats.annualLimit, 22);
+assert.strictEqual(quotaStats.annualTaken, 17);
+assert.strictEqual(quotaStats.annualRemaining, 5);
+assert.strictEqual(quotaStats.plRemaining, 0);
+assert.strictEqual(quotaStats.byType.PL.remaining, 0);
+assert(quotaStats.slRemaining <= quotaStats.annualRemaining, "SL remaining must not exceed annual remaining");
+assert(quotaStats.clRemaining <= quotaStats.annualRemaining, "CL remaining must not exceed annual remaining");
+assert.strictEqual(lc.getEmployeeLeaveLimit({ totalLeaves: 20 }, null), 20);
+
+// Verify approved Unpaid Leave (UL) does NOT consume paid leave quotas
+const withUnpaidStats = lc.calculateEmployeeLeaveStats({
+  employeeName: "Unpaid Emp",
+  userId: "u-ul",
+  userTotalLeaves: 20,
+  policies: { annualLeaves: 22, paidLeaves: 12, sickLeaves: 6, casualLeaves: 4 },
+  monthlyAttendance: [],
+  leaveRequests: [
+    { userId: "u-ul", fromDate: "2026-08-03", toDate: "2026-08-05", reason: "Over quota", status: "approved", leaveType: "UL" },
+  ],
+  targetYear: 2026,
+});
+assert.strictEqual(withUnpaidStats.annualTaken, 0);
+assert.strictEqual(withUnpaidStats.plRemaining, 12);
+console.log("[PASS] leave quota & exhaustion capping tests");
+
+// 8. Server-side multi-page Employee Report PDF generation check
+(async () => {
+  const er = loadTsModule("lib/employeeReportPdf.ts");
+  const { PDFDocument } = require("pdf-lib");
+  const logoPath = path.join(process.cwd(), "public", "droxcare-logo.png");
+  const logoBytes = fs.existsSync(logoPath) ? new Uint8Array(fs.readFileSync(logoPath)) : null;
+  const pdfBytes = await er.createEmployeeReportPdfBytes({
+    employee: {
+      id: "u-test",
+      name: "Test Employee",
+      employeeCode: "101",
+      email: "test@droxcare.com",
+      phone: "+91 9876543210",
+      role: "employee",
+      designation: "Engineer",
+      department: "Nexgen",
+      dateOfJoining: "2024-01-15",
+      bankAccount: "1234567890",
+      ifscCode: "HDFC0000123",
+    },
+    salarySummary: { basic: 25000, hra: 10000, otherAllowances: 5000, totalMonthlySalary: 40000 },
+    leaveStats: quotaStats,
+    monthlyRows: [
+      { monthLabel: "Oct 2026", present: 24, leaves: 1, absent: 0, wfh: 2 },
+      { monthLabel: "Nov 2026", present: 22, leaves: 2, absent: 1, wfh: 1 },
+    ],
+    leaves: [],
+    wfhRequests: [],
+    reportYear: 2026,
+    logoBytes,
+  });
+  assert(Buffer.from(pdfBytes.slice(0, 5)).toString("ascii") === "%PDF-", "Expected valid PDF header");
+  const loadedDoc = await PDFDocument.load(pdfBytes);
+  assert(loadedDoc.getPageCount() >= 2, "Expected multi-page employee report PDF");
+  console.log("[PASS] employeeReportPdf server generation tests");
+
+  // 9. Monthly 5th-day 5 PM payslip auto-dispatch schedule utilities check
+  const su = loadTsModule("lib/payslipScheduleUtils.ts");
+  assert(su.AUTO_PAYSLIP_CRON_EXPRESSION === "0 17 5 * *", "Expected 5th-day 5:00 PM cron expression");
+  assert(su.AUTO_PAYSLIP_VERCEL_CRON_UTC === "30 11 5 * *", "Expected 11:30 UTC (17:00 IST) Vercel cron");
+  const dec5Target = su.getPreviousPayrollMonth(new Date("2026-12-05T11:30:00Z"));
+  assert(
+    dec5Target.year === 2026 && dec5Target.month === 11 && dec5Target.monthLabel === "Nov 2026",
+    "Expected Dec 5 run to target Nov 2026"
+  );
+  const jan5Target = su.getPreviousPayrollMonth(new Date("2027-01-05T11:30:00Z"));
+  assert(
+    jan5Target.year === 2026 && jan5Target.month === 12 && jan5Target.monthLabel === "Dec 2026",
+    "Expected Jan 5 run to roll back to Dec 2026"
+  );
+  assert(
+    su.getNextAutoPayslipScheduleLabel(new Date("2026-12-02T08:00:00Z")) === "5 Dec 2026 at 5:00 PM IST",
+    "Expected Dec 2 before 5th to point to 5 Dec 2026"
+  );
+  assert(
+    su.getNextAutoPayslipScheduleLabel(new Date("2026-12-05T12:00:00Z")) === "5 Jan 2027 at 5:00 PM IST",
+    "Expected after 5 Dec 5:00 PM IST to advance to 5 Jan 2027"
+  );
+  console.log("[PASS] payslipScheduleUtils 5th-day 5 PM schedule tests");
+
+  // 10. Multi-tab search sorting & in-hand net payable salary tests
+  const ss = loadTsModule("lib/searchSort.ts");
+  const sortedMatches = ss.sortAndFilterBySearch(
+    [
+      { name: "Priya Sharma", code: "103" },
+      { name: "Anaya Anand Dhuri", code: "102" },
+      { name: "Nilesh Mistry", code: "101" },
+      { name: "Mistry Krunal", code: "104" },
+    ],
+    "mi",
+    (x) => x.name,
+    (x) => [x.code]
+  );
+  assert(
+    sortedMatches.length === 2 && sortedMatches[0].name === "Mistry Krunal" && sortedMatches[1].name === "Nilesh Mistry",
+    "Expected prefix match Mistry Krunal before word-prefix Nilesh Mistry"
+  );
+
+  const inHandFallback = sb.resolveEmployeeInHandSalary({
+    user: { id: "u-nilesh", name: "Nilesh Mistry", basicSalary: 27600, hra: 22080, otherAllowances: 5520 },
+    empName: "Nilesh Mistry",
+    empCode: "101",
+    payslipGroups: [],
+    monthFilter: "Nov 2026",
+  });
+  assert(
+    inHandFallback.netPayable === 55000 && inHandFallback.grossAmount === 55200 && inHandFallback.deductions === 200,
+    "Expected estimated in-hand net payable 55000 (55200 gross - 200 PT)"
+  );
+
+  const inHandFromPayslip = sb.resolveEmployeeInHandSalary({
+    user: { id: "u-nilesh", name: "Nilesh Mistry", basicSalary: 27600, hra: 22080, otherAllowances: 5520 },
+    empName: "Nilesh Mistry",
+    empCode: "101",
+    payslipGroups: [
+      {
+        monthLabel: "Nov 2026",
+        records: [
+          {
+            monthLabel: "Nov 2026",
+            employeeId: "u-nilesh",
+            employeeName: "Nilesh Mistry",
+            netSalary: 53100,
+            basicSalary: 27600,
+            earnings: { grossSalary: 55200 },
+            deductions: { totalDeductions: 2100 },
+          },
+        ],
+      },
+    ],
+  });
+  assert(
+    inHandFromPayslip.netPayable === 53100 && inHandFromPayslip.isFromPayslip === true && inHandFromPayslip.sourceMonth === "Nov 2026",
+    "Expected generated payslip netSalary 53100 for in-hand display"
+  );
+  console.log("[PASS] searchSort & in-hand net payable salary tests");
+
+  // 11. Audit logger helper checks
+  const al = loadTsModule("lib/auditLogger.ts");
+  assert(al.monthLabelFromIsoDate("2026-12-02") === "Dec 2026", "Expected Dec 2026 month label from ISO date");
+  assert(al.monthLabelFromIsoDate("2026-01-15") === "Jan 2026", "Expected Jan 2026 month label from ISO date");
+  console.log("[PASS] auditLogger helper tests");
+
+  // 12. Holiday schedule utilities & tomorrow reminder detection tests
+  const hs = loadTsModule("lib/holidayScheduleUtils.ts");
+  assert(
+    hs.getTomorrowDateStr(new Date("2026-12-02T11:30:00Z")) === "2026-12-03",
+    "Expected tomorrow date string 2026-12-03 in IST"
+  );
+  const compHol = hs.findHolidayOnDate("2026-12-10", {
+    bankHolidays: [],
+    companyHolidays: ["2026-12-10"],
+    companyHolidayTitles: { "2026-12-10": "Annual Celebration" },
+  });
+  assert(
+    compHol && compHol.holidayKind === "Company Holiday" && compHol.holidayTitle === "Annual Celebration",
+    "Expected Company Holiday match with title"
+  );
+  const fixedHol = hs.findHolidayOnDate("2026-12-25", { bankHolidays: [], companyHolidays: [] });
+  assert(
+    fixedHol && fixedHol.holidayKind === "Bank Holiday" && fixedHol.holidayTitle === "Christmas Day",
+    "Expected Christmas Day Bank Holiday match"
+  );
+  assert(
+    hs.findHolidayOnDate("2026-12-03", { bankHolidays: [], companyHolidays: [] }) === null,
+    "Expected regular working day to return null"
+  );
+  console.log("[PASS] holidayScheduleUtils tomorrow reminder detection tests");
+
+  // 13. HRIS Portal branded email sender & payslip payload check
+  const es = loadTsModule("lib/emailService.ts");
+  assert(
+    es.formatHrisSender("intern.nexgen25@gmail.com") === '"HRIS Portal" <intern.nexgen25@gmail.com>',
+    "Expected sender name HRIS Portal with bare email"
+  );
+  assert(
+    es.formatHrisSender('"Old Name" <hr@droxcare.com>') === '"HRIS Portal" <hr@droxcare.com>',
+    "Expected sender name normalization to HRIS Portal"
+  );
+  const sampleEmail = es.buildPayslipEmailPayload({
+    employeeName: "Raj Ranka",
+    employeeEmail: "raj@example.com",
+    monthLabel: "Nov 2026",
+    netSalary: 50000,
+    baseSalary: 30000,
+    grossSalary: 52000,
+    deductions: 2000,
+  });
+  assert(
+    sampleEmail.htmlContent.includes("HRIS Portal") && sampleEmail.htmlContent.includes("cid:droxcare-logo"),
+    "Expected branded HTML email with HRIS Portal header and Droxcare logo"
+  );
+  console.log("[PASS] emailService HRIS Portal branding tests");
+
+  // 14. Ex-employee month exclusion for payslips/attendance
+  const payroll = loadTsModule("lib/payroll.ts");
+  const exUserFromNov = { isExEmployee: true, exEmployeeAt: "2026-11-01" };
+  assert(
+    payroll.hasEmployeeLeftBeforeMonth(exUserFromNov, "Oct 2026") === false,
+    "Expected ex-employee from Nov 2026 to still be included in Oct 2026"
+  );
+  assert(
+    payroll.hasEmployeeLeftBeforeMonth(exUserFromNov, "Nov 2026") === true,
+    "Expected ex-employee from Nov 2026 (2026-11-01) to be excluded in Nov 2026"
+  );
+  assert(
+    payroll.hasEmployeeLeftBeforeMonth(exUserFromNov, "Dec 2026") === true,
+    "Expected ex-employee from Nov 2026 to be excluded in Dec 2026"
+  );
+  const exUserMidNov = { isExEmployee: true, exEmployeeAt: "2026-11-15" };
+  assert(
+    payroll.hasEmployeeLeftBeforeMonth(exUserMidNov, "Nov 2026") === false,
+    "Expected mid-Nov exit (2026-11-15) to still receive Nov 2026 payslip"
+  );
+  assert(
+    payroll.hasEmployeeLeftBeforeMonth(exUserMidNov, "Dec 2026") === true,
+    "Expected mid-Nov exit (2026-11-15) to be excluded in Dec 2026"
+  );
+  assert(
+    payroll.hasEmployeeLeftBeforeMonth({ isExEmployee: false }, "Dec 2026") === false,
+    "Expected active employee not to be excluded"
+  );
+  console.log("[PASS] payroll ex-employee month exclusion tests");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

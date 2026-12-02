@@ -1,0 +1,282 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --drox-orange: #FF5800;
+  --drox-ink: #121214;
+  --drox-plum: #1B1319;
+  --drox-graphite: #424242;
+  --drox-cloud: #F4F5F7;
+  --drox-snow: #F8F9FA;
+  --drox-peach: #FFAC80;
+}
+
+@layer base {
+  body {
+    background-color: #F8F9FA;
+    color: #424242;
+  }
+}
+
+@keyframes fadeSlideUp {
+  0% {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fadeIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes scalePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.95) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes floatSlow {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes floatAlt {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-8px) rotate(2deg);
+  }
+}
+
+@keyframes pulseHalo {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.68;
+  }
+}
+
+@keyframes triShimmer {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: translate(0px, 0px);
+  }
+  50% {
+    opacity: 0.95;
+    transform: translate(1.5px, -1.5px);
+  }
+}
+
+@keyframes droxOrbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes droxOrbitReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes droxFacet {
+  0%,
+  100% {
+    opacity: 0.9;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes droxBarSweep {
+  0% {
+    left: -45%;
+  }
+  100% {
+    left: 105%;
+  }
+}
+
+.animate-enter {
+  animation: fadeSlideUp 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-fade {
+  animation: fadeIn 0.25s ease-out both;
+}
+
+.animate-modal {
+  animation: scalePop 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-float {
+  animation: floatSlow 4.5s ease-in-out infinite;
+}
+
+.animate-float-alt {
+  animation: floatAlt 5.4s ease-in-out infinite;
+}
+
+.animate-halo {
+  animation: pulseHalo 4.8s ease-in-out infinite;
+}
+
+.animate-tri {
+  animation: triShimmer 5s ease-in-out infinite;
+}
+
+.animate-drox-orbit {
+  animation: droxOrbit 7s linear infinite;
+}
+
+.animate-drox-orbit-reverse {
+  animation: droxOrbitReverse 10s linear infinite;
+}
+
+.animate-drox-facet {
+  animation: droxFacet 1.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.animate-drox-bar {
+  animation: droxBarSweep 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.stagger-1 {
+  animation-delay: 40ms;
+}
+.stagger-2 {
+  animation-delay: 90ms;
+}
+.stagger-3 {
+  animation-delay: 140ms;
+}
+.stagger-4 {
+  animation-delay: 190ms;
+}
+
+.hris-card {
+  background: #ffffff;
+  border-radius: 1.25rem;
+  border: 1px solid #E5E7EB;
+  box-shadow: 0 6px 24px -6px rgba(18, 18, 20, 0.06);
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s ease, border-color 0.22s ease;
+}
+
+.hris-card-interactive:hover {
+  transform: translateY(-3px);
+  border-color: rgba(255, 88, 0, 0.35);
+  box-shadow: 0 14px 30px -8px rgba(255, 88, 0, 0.14);
+}
+
+.hris-sidebar {
+  background: linear-gradient(180deg, #121214 0%, #1B1319 64%, #251920 100%);
+}
+
+.hris-banner {
+  background: linear-gradient(125deg, #121214 0%, #1B1319 48%, #8f3000 105%, #FF5800 145%);
+}
+
+.auth-lattice-bg {
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(45deg, rgba(255, 88, 0, 0.03) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 88, 0, 0.03) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 88, 0, 0.03) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 88, 0, 0.03) 75%);
+  background-size: 36px 36px;
+  background-position: 0 0, 0 18px, 18px -18px, -18px 0;
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 88, 0, 0.32);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 88, 0, 0.58);
+}
+
+@keyframes confettiFall {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, -10vh, 0) rotate(0deg) scale(1);
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--tx, 40px), 105vh, 0) rotate(var(--rot, 540deg)) scale(0.85);
+  }
+}
+
+@keyframes popperBurst {
+  0% {
+    opacity: 0;
+    transform: scale(0.6) translateY(20px);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.06) translateY(-4px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.confetti-piece {
+  position: fixed;
+  top: -12px;
+  pointer-events: none;
+  animation: confettiFall var(--dur, 2.8s) cubic-bezier(0.22, 0.72, 0.25, 1) forwards;
+}
+
+.party-pop-card {
+  animation: popperBurst 0.48s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}

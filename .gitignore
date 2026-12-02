@@ -1,0 +1,37 @@
+# dependencies
+/node_modules
+
+# Next.js build output
+/.next/
+/out/
+
+# production
+/build
+tsconfig.tsbuildinfo
+
+# debug
+npm-debug.log*
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets & Firebase Admin keys
+.env
+.env*.local
+*-firebase-adminsdk-*.json
+google app password setup.txt
+
+# Local DB & Firestore cache
+/data/
+
+# Local spreadsheets, temp files & scratch inspection scripts
+*.xls
+*.xlsx
+~$*
+1NPDPRO5.JPG
+app/1NPDPRO5.DOC
+juhi Singh NOV 25.pdf
+todo.txt
+check_localdb_uses.js
+inspect_*.js

@@ -1,0 +1,407 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getCollection, getDoc, updateDoc, deleteDoc, addDoc } from "@/lib/localdb";
+import { User } from "@/lib/types";
+import { ensurePayslipsForAllEmployees, recalculatePayslipsForEmployee } from "@/lib/payroll";
+import { requireAdmin, requireAuth } from "@/lib/authServer";
+import { hashPassword } from "@/lib/password";
+import {
+  isDirectPayslipEmployee,
+  resolveSalaryConfig,
+  scaleSalaryComponents,
+  splitTotalSalaryPackage,
+} from "@/lib/salaryBreakdown";
+
+// GET /api/users — list all users (admin) or self (employee)
+export async function GET(req: NextRequest) {
+  try {
+    const auth = await requireAuth(req);
+    if (auth.error) return auth.error;
+
+    if (auth.user.role !== "admin") {
+      return NextResponse.json({ users: [auth.user] }, { status: 200 });
+    }
+
+    const users = await getCollection<Omit<User, "id">>("users");
+
+    // Strip passwords before sending
+    const safeUsers = users.map(({ password: _p, ...rest }) => rest);
+    return NextResponse.json({ users: safeUsers }, { status: 200 });
+  } catch (error) {
+    console.error("Get users error:", error);
+    return NextResponse.json({ error: "Internal server error." }, { status: 500 });
+  }
+}
+
+// POST /api/users — create a new employee (admin only)
+export async function POST(req: NextRequest) {
+  try {
+    const auth = await requireAdmin(req);
+    if (auth.error) return auth.error;
+    const body = await req.json();
+    const {
+      name,
+      employeeCode,
+      email,
+      password,
+      role = "employee",
+      designation,
+      department,
+      dateOfJoining,
+      basicSalary,
+      basic,
+      hra,
+      otherAllowances,
+      other,
+      salary,
+      bankAccount,
+      ifscCode,
+      totalLeaves,
+    } = body;
+
+    const normalizedName = String(name ?? "").trim();
+    const normalizedEmail = String(email ?? "").trim().toLowerCase();
+    const normalizedCode = String(employeeCode ?? "").trim();
+    const normalizedPassword = String(password ?? "").trim();
+
+    if (!normalizedName) {
+      return NextResponse.json({ error: "Employee Name is required." }, { status: 400 });
+    }
+    if (!normalizedEmail) {
+      return NextResponse.json({ error: "Email address is required." }, { status: 400 });
+    }
+    if (!normalizedPassword) {
+      return NextResponse.json({ error: "Password is required." }, { status: 400 });
+    }
+
+    const allUsers = await getCollection<Omit<User, "id">>("users");
+
+    // Check email uniqueness (old ex-employee emails stay retired so rejoining uses a new ID & password)
+    const matchedEmailUser = allUsers.find(
+      (u) => String(u.email ?? "").trim().toLowerCase() === normalizedEmail
+    );
+    if (matchedEmailUser) {
+      return NextResponse.json(
+        {
+          error: matchedEmailUser.isExEmployee
+            ? "This email belongs to an ex-employee account and cannot be reused. Rejoining employees must use a new Login ID (email) and password."
+            : "An employee with this email already exists.",
+        },
+        { status: 409 }
+      );
+    }
+
+    // Check employee code uniqueness among active users if provided
+    if (normalizedCode) {
+      const codeExists = allUsers.some(
+        (u) =>
+          !u.isExEmployee &&
+          String((u as any).employeeCode ?? (u as any).empCode ?? "").trim() === normalizedCode
+      );
+      if (codeExists) {
+        return NextResponse.json(
+          { error: `Employee code "${normalizedCode}" is already in use.` },
+          { status: 409 }
+        );
+      }
+    }
+
+    // If this email was previously deleted, unblock it
+    try {
+      const deletedAccounts = await getCollection<{ id: string; email: string }>("deletedAccounts");
+      const matched = deletedAccounts.filter(
+        (d) => String(d.email ?? "").trim().toLowerCase() === normalizedEmail
+      );
+      for (const d of matched) {
+        await deleteDoc("deletedAccounts", d.id);
+      }
+    } catch (e) {
+      console.warn("Could not clean up deletedAccounts:", e);
+    }
+
+    let basicNum = Math.max(0, Math.round(Number(basicSalary ?? basic ?? 0) || 0));
+    let hraNum = Math.max(0, Math.round(Number(hra ?? 0) || 0));
+    let otherNum = Math.max(0, Math.round(Number(otherAllowances ?? other ?? 0) || 0));
+    const isDirect = isDirectPayslipEmployee(normalizedName);
+    let totalSalary = Math.max(0, Math.round(Number(salary) || (basicNum + hraNum + otherNum)));
+
+    if (totalSalary > 0 && basicNum === 0 && hraNum === 0 && otherNum === 0) {
+      const split = splitTotalSalaryPackage(totalSalary, isDirect);
+      basicNum = split.basic;
+      hraNum = split.hra;
+      otherNum = split.other;
+    } else if (isDirect && totalSalary > 0) {
+      basicNum = totalSalary;
+      hraNum = 0;
+      otherNum = 0;
+    } else if (basicNum + hraNum + otherNum > 0 && !Number(salary)) {
+      totalSalary = basicNum + hraNum + otherNum;
+    }
+    const policiesDoc = await getDoc<{ annualLeaves?: number }>("policies", "default");
+    const policyAnnual = typeof policiesDoc?.annualLeaves === "number" && policiesDoc.annualLeaves > 0 ? policiesDoc.annualLeaves : 22;
+    const parsedLeaves = Number(totalLeaves);
+    const resolvedLeaves = Number.isFinite(parsedLeaves) && parsedLeaves >= 0 ? parsedLeaves : policyAnnual;
+
+    const dojStr = dateOfJoining ? String(dateOfJoining).trim() : "";
+    const desigStr = designation ? String(designation).trim() : "";
+    const deptStr = department ? String(department).trim() : "";
+    const bankStr = bankAccount ? String(bankAccount).trim() : "";
+    const ifscStr = ifscCode ? String(ifscCode).trim().toUpperCase() : "";
+
+    const newUserDoc: Record<string, unknown> = {
+      name: normalizedName,
+      employeeCode: normalizedCode,
+      empCode: normalizedCode,
+      email: normalizedEmail,
+      password: hashPassword(normalizedPassword),
+      role: role === "admin" ? "admin" : "employee",
+      dateOfJoining: dojStr,
+      doj: dojStr,
+      designation: desigStr,
+      department: deptStr,
+      bankAccount: bankStr,
+      ifscCode: ifscStr,
+      basicSalary: basicNum,
+      basic: basicNum,
+      hra: hraNum,
+      otherAllowances: otherNum,
+      other: otherNum,
+      salary: totalSalary,
+      totalLeaves: resolvedLeaves,
+      leavesTaken: 0,
+      absentDays: 0,
+      createdAt: new Date().toISOString(),
+    };
+
+    const id = await addDoc("users", newUserDoc);
+    const createdUser: User = { id, ...(newUserDoc as unknown as Omit<User, "id">) };
+
+    // 1. Sync with monthlyAttendance collection & ensure payslips for all months
+    try {
+      await ensurePayslipsForAllEmployees();
+    } catch (attErr) {
+      console.warn("Could not sync employee with monthly attendance and payslips:", attErr);
+    }
+
+    const { password: _p, ...safeUser } = createdUser;
+    return NextResponse.json(
+      { message: "Employee added successfully.", user: safeUser },
+      { status: 201 }
+    );
+  } catch (error) {
+    console.error("Add employee error:", error);
+    return NextResponse.json({ error: "Internal server error." }, { status: 500 });
+  }
+}
+
+// PATCH /api/users — update salary, components, deductions, or profile fields for a user
+export async function PATCH(req: NextRequest) {
+  try {
+    const auth = await requireAdmin(req);
+    if (auth.error) return auth.error;
+    const {
+      userId,
+      salary,
+      totalLeaves,
+      deductions,
+      role,
+      designation,
+      department,
+      bankAccount,
+      ifscCode,
+      dateOfJoining,
+      doj,
+      basicSalary,
+      basic,
+      hra,
+      otherAllowances,
+      other,
+      isExEmployee,
+      exEmployeeAt,
+      exEmployeeReason,
+      photoUrl,
+    } = await req.json();
+
+    if (!userId) {
+      return NextResponse.json({ error: "userId is required." }, { status: 400 });
+    }
+
+    if (isExEmployee === false) {
+      return NextResponse.json(
+        {
+          error:
+            "Ex-employee accounts cannot be reactivated. Please register the rejoining employee with a new Login ID and password.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const existingUser = await getDoc<User>("users", userId);
+    if (!existingUser) {
+      return NextResponse.json({ error: "User not found." }, { status: 404 });
+    }
+
+    if (isExEmployee === true && existingUser.id === auth.user.id) {
+      return NextResponse.json(
+        { error: "You cannot mark your own active admin account as an ex-employee." },
+        { status: 400 }
+      );
+    }
+
+    const updates: Record<string, any> = {};
+    const hasBasicInput = basicSalary !== undefined || basic !== undefined;
+    const hasHraInput = hra !== undefined;
+    const hasOtherInput = otherAllowances !== undefined || other !== undefined;
+    const hasSalaryInput = salary !== undefined;
+    const isDirect = isDirectPayslipEmployee(existingUser.name ?? "");
+
+    if (hasBasicInput || hasHraInput || hasOtherInput) {
+      const currentCfg = resolveSalaryConfig(existingUser);
+      const nextBasic = hasBasicInput
+        ? Math.max(0, Math.round(Number(basicSalary ?? basic) || 0))
+        : Math.round(currentCfg.basic);
+      const nextHra = isDirect
+        ? 0
+        : hasHraInput
+          ? Math.max(0, Math.round(Number(hra) || 0))
+          : Math.round(currentCfg.hra);
+      const nextOther = isDirect
+        ? 0
+        : hasOtherInput
+          ? Math.max(0, Math.round(Number(otherAllowances ?? other) || 0))
+          : Math.round(currentCfg.other);
+
+      updates.basicSalary = nextBasic;
+      updates.basic = nextBasic;
+      updates.hra = nextHra;
+      updates.otherAllowances = nextOther;
+      updates.other = nextOther;
+      updates.salary = hasSalaryInput
+        ? Math.max(0, Math.round(Number(salary) || 0))
+        : nextBasic + nextHra + nextOther;
+    } else if (hasSalaryInput) {
+      const targetSalary = Math.max(0, Math.round(Number(salary) || 0));
+      const currentCfg = resolveSalaryConfig(existingUser);
+      const scaled = scaleSalaryComponents(
+        currentCfg.basic,
+        currentCfg.hra,
+        currentCfg.other,
+        targetSalary,
+        isDirect
+      );
+      updates.salary = targetSalary;
+      updates.basicSalary = scaled.basic;
+      updates.basic = scaled.basic;
+      updates.hra = scaled.hra;
+      updates.otherAllowances = scaled.other;
+      updates.other = scaled.other;
+    }
+
+    if (totalLeaves !== undefined) updates.totalLeaves = totalLeaves;
+    if (deductions !== undefined) updates.deductions = deductions;
+    if (role !== undefined) updates.role = role;
+    if (designation !== undefined) updates.designation = designation;
+    if (department !== undefined) updates.department = department;
+    if (bankAccount !== undefined) updates.bankAccount = bankAccount;
+    if (ifscCode !== undefined) updates.ifscCode = ifscCode;
+    if (dateOfJoining !== undefined || doj !== undefined) {
+      const dojVal = String(dateOfJoining ?? doj ?? "").trim();
+      updates.dateOfJoining = dojVal;
+      updates.doj = dojVal;
+    }
+    if (isExEmployee === true) {
+      updates.isExEmployee = true;
+      updates.exEmployeeAt = exEmployeeAt
+        ? String(exEmployeeAt).trim()
+        : new Date().toISOString().slice(0, 10);
+      if (exEmployeeReason !== undefined) {
+        updates.exEmployeeReason = String(exEmployeeReason).trim();
+      }
+    }
+    if (photoUrl !== undefined) {
+      const normalizedPhoto = String(photoUrl ?? "").trim();
+      if (normalizedPhoto && (!normalizedPhoto.startsWith("data:image/") || normalizedPhoto.length > 260_000)) {
+        return NextResponse.json(
+          { error: "Profile image must be a compact JPEG/PNG data URL (under 250KB)." },
+          { status: 400 }
+        );
+      }
+      updates.photoUrl = normalizedPhoto;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return NextResponse.json({ error: "Nothing to update." }, { status: 400 });
+    }
+
+    await updateDoc("users", userId, updates);
+
+    // Recalculate payslips for this employee whenever salary, deductions, or payslip metadata change
+    const affectsPayslip =
+      hasSalaryInput ||
+      hasBasicInput ||
+      hasHraInput ||
+      hasOtherInput ||
+      deductions !== undefined ||
+      designation !== undefined ||
+      department !== undefined ||
+      bankAccount !== undefined ||
+      ifscCode !== undefined ||
+      dateOfJoining !== undefined ||
+      doj !== undefined;
+
+    if (affectsPayslip) {
+      try {
+        await recalculatePayslipsForEmployee(userId);
+      } catch (pe) {
+        console.warn("Could not recalculate payslips after user update:", pe);
+      }
+    }
+
+    return NextResponse.json({ message: "User updated successfully." }, { status: 200 });
+  } catch (error) {
+    console.error("Update user error:", error);
+    return NextResponse.json({ error: "Internal server error." }, { status: 500 });
+  }
+}
+
+// DELETE /api/users?userId=X&empName=Y&email=Z
+// Removes user account, wipes from all monthly attendance, blocks email on login
+export async function DELETE(req: NextRequest) {
+  try {
+    const auth = await requireAdmin(req);
+    if (auth.error) return auth.error;
+    const { searchParams } = new URL(req.url);
+    const userId = searchParams.get("userId");
+    const empName = searchParams.get("empName");
+    const email   = searchParams.get("email");
+
+    // 1. Remove registered user account
+    if (userId) {
+      await deleteDoc("users", userId);
+    }
+
+    // 2. Block email so login returns "account deleted" message
+    if (email) {
+      await addDoc("deletedAccounts", { email: email.trim().toLowerCase() });
+    }
+
+    // 3. Remove this employee's records from every uploaded month
+    if (empName) {
+      const nameLower = empName.trim().toLowerCase();
+      const months = await getCollection<{ monthLabel: string; rawRange: string; fileName: string; records: unknown[] }>("monthlyAttendance");
+      for (const month of months) {
+        const records = Array.isArray(month.records) ? month.records : [];
+        const filtered = (records as Record<string, unknown>[]).filter(
+          (r) => String(r["employeeName"] ?? "").trim().toLowerCase() !== nameLower
+        );
+        if (filtered.length !== records.length) {
+          await updateDoc("monthlyAttendance", month.id, { records: filtered });
+        }
+      }
+    }
+
+    return NextResponse.json({ message: "Employee deleted successfully." }, { status: 200 });
+  } catch (error) {
+    console.error("Delete employee error:", error);
+    return NextResponse.json({ error: String(error) }, { status: 500 });
+  }
+}
