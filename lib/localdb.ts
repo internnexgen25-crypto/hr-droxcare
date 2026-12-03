@@ -29,11 +29,12 @@ interface CacheState {
   diskLoaded: boolean;
   persistTimer: ReturnType<typeof setTimeout> | null;
   quotaBackoffUntil: number;
+  warnedCollections: Set<string>;
 }
 
-const COLLECTION_TTL_MS = 60_000;
-const DOC_TTL_MS = 60_000;
-const QUOTA_BACKOFF_MS = 30_000;
+const COLLECTION_TTL_MS = 5 * 60_000;
+const DOC_TTL_MS = 5 * 60_000;
+const QUOTA_BACKOFF_MS = 5 * 60_000;
 const DISK_CACHE_PATH = path.join(process.cwd(), "data", "firestore-cache.json");
 
 const globalForCache = globalThis as unknown as {
@@ -49,6 +50,7 @@ function getCacheState(): CacheState {
       diskLoaded: false,
       persistTimer: null,
       quotaBackoffUntil: 0,
+      warnedCollections: new Set(),
     };
   }
   const state = globalForCache.__hrFirestoreCache;
@@ -108,28 +110,32 @@ function loadDiskFallback(state: CacheState): void {
   }
 }
 
+function writeDiskSnapshot(state: CacheState): void {
+  if (process.env.VERCEL || process.env.NODE_ENV === "test") return;
+  try {
+    const serializable: Record<string, Record<string, RawDoc>> = {};
+    for (const [colName, entry] of state.collections.entries()) {
+      const obj: Record<string, RawDoc> = {};
+      for (const [id, data] of entry.docs.entries()) {
+        obj[id] = data;
+      }
+      serializable[colName] = obj;
+    }
+    fs.mkdirSync(path.dirname(DISK_CACHE_PATH), { recursive: true });
+    const tmpPath = `${DISK_CACHE_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(serializable), "utf8");
+    fs.renameSync(tmpPath, DISK_CACHE_PATH);
+  } catch {
+    // Non-fatal: disk fallback persistence is best-effort
+  }
+}
+
 function scheduleDiskPersist(state: CacheState): void {
   if (process.env.VERCEL || process.env.NODE_ENV === "test") return;
   if (state.persistTimer) return;
   state.persistTimer = setTimeout(() => {
     state.persistTimer = null;
-    try {
-      const serializable: Record<string, Record<string, RawDoc>> = {};
-      for (const [colName, entry] of state.collections.entries()) {
-        if (entry.docs.size === 0) continue;
-        const obj: Record<string, RawDoc> = {};
-        for (const [id, data] of entry.docs.entries()) {
-          obj[id] = data;
-        }
-        serializable[colName] = obj;
-      }
-      fs.mkdirSync(path.dirname(DISK_CACHE_PATH), { recursive: true });
-      const tmpPath = `${DISK_CACHE_PATH}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(serializable), "utf8");
-      fs.renameSync(tmpPath, DISK_CACHE_PATH);
-    } catch {
-      // Non-fatal: disk fallback persistence is best-effort
-    }
+    writeDiskSnapshot(state);
   }, 250);
   if (typeof state.persistTimer.unref === "function") {
     state.persistTimer.unref();
@@ -172,8 +178,8 @@ export async function getCollection<T extends DocData>(
     return sortDocs(buildCollectionArray<T>(entry), orderByField);
   }
 
-  // If Firestore recently threw quota exceeded and we have a local/disk snapshot, serve it during backoff
-  if (now < state.quotaBackoffUntil && entry.docs.size > 0) {
+  // If Firestore recently threw quota exceeded, serve local/disk snapshot (even if empty) during backoff
+  if (now < state.quotaBackoffUntil) {
     return sortDocs(buildCollectionArray<T>(entry), orderByField);
   }
 
@@ -197,17 +203,20 @@ export async function getCollection<T extends DocData>(
       entry.fullFetchedAt = fetchedAt;
       entry.docFetchedAt = docTimes;
       state.quotaBackoffUntil = 0;
+      state.warnedCollections.delete(collectionName);
       scheduleDiskPersist(state);
       return buildCollectionArray<RawDoc>(entry);
     } catch (err) {
       if (isFirestoreQuotaError(err)) {
         state.quotaBackoffUntil = Date.now() + QUOTA_BACKOFF_MS;
-        if (entry.docs.size > 0) {
+        entry.fullFetchedAt = Date.now();
+        if (!state.warnedCollections.has(collectionName)) {
+          state.warnedCollections.add(collectionName);
           console.warn(
-            `[localdb] Firestore quota/transient error on "${collectionName}"; serving cached snapshot (${entry.docs.size} docs).`
+            `[localdb] Firestore quota/transient error on "${collectionName}"; serving local snapshot (${entry.docs.size} docs).`
           );
-          return buildCollectionArray<RawDoc>(entry);
         }
+        return buildCollectionArray<RawDoc>(entry);
       }
       throw err;
     }
@@ -251,7 +260,7 @@ export async function getDoc<T extends DocData>(
     return cached ? ({ id, ...clonePlain(cached) } as T & { id: string }) : null;
   }
 
-  if (now < state.quotaBackoffUntil && entry.docs.has(id)) {
+  if (now < state.quotaBackoffUntil) {
     const cached = entry.docs.get(id);
     return cached ? ({ id, ...clonePlain(cached) } as T & { id: string }) : null;
   }
@@ -288,6 +297,7 @@ export async function getDoc<T extends DocData>(
           );
           return { id, ...clonePlain(fallback) };
         }
+        return null;
       }
       throw err;
     }
@@ -304,14 +314,27 @@ export async function getDoc<T extends DocData>(
 
 /** Add a document with an auto-generated ID, return the ID */
 export async function addDoc(collectionName: string, data: Record<string, any>): Promise<string> {
-  const ref = await getDb().collection(collectionName).add(data);
   const state = getCacheState();
   const entry = getOrCreateCollectionEntry(state, collectionName);
   const now = Date.now();
-  entry.docs.set(ref.id, clonePlain(data as RawDoc));
-  entry.docFetchedAt.set(ref.id, now);
-  scheduleDiskPersist(state);
-  return ref.id;
+  let newId: string;
+  try {
+    const ref = await getDb().collection(collectionName).add(data);
+    newId = ref.id;
+  } catch (err) {
+    if (!process.env.VERCEL && isFirestoreQuotaError(err)) {
+      state.quotaBackoffUntil = now + QUOTA_BACKOFF_MS;
+      newId = `local_${now}_${Math.random().toString(36).slice(2, 8)}`;
+      console.warn(`[localdb] Firestore write quota exceeded on "${collectionName}"; cached locally (${newId}).`);
+    } else {
+      throw err;
+    }
+  }
+  entry.docs.set(newId, clonePlain(data as RawDoc));
+  entry.docFetchedAt.set(newId, now);
+  entry.fullFetchedAt = entry.fullFetchedAt || now;
+  writeDiskSnapshot(state);
+  return newId;
 }
 
 /** Merge/update fields of an existing document */
@@ -320,14 +343,24 @@ export async function updateDoc(
   id: string,
   updates: Record<string, any>
 ): Promise<void> {
-  await getDb().collection(collectionName).doc(id).set(updates, { merge: true });
   const state = getCacheState();
   const entry = getOrCreateCollectionEntry(state, collectionName);
   const now = Date.now();
+  try {
+    await getDb().collection(collectionName).doc(id).set(updates, { merge: true });
+  } catch (err) {
+    if (!process.env.VERCEL && isFirestoreQuotaError(err)) {
+      state.quotaBackoffUntil = now + QUOTA_BACKOFF_MS;
+      console.warn(`[localdb] Firestore update quota exceeded on "${collectionName}/${id}"; saved to local cache.`);
+    } else {
+      throw err;
+    }
+  }
   const existing = entry.docs.get(id) ?? {};
   entry.docs.set(id, { ...existing, ...clonePlain(updates as RawDoc) });
   entry.docFetchedAt.set(id, now);
-  scheduleDiskPersist(state);
+  entry.fullFetchedAt = entry.fullFetchedAt || now;
+  writeDiskSnapshot(state);
 }
 
 /** Increment a numeric field by a delta (default +1) */
@@ -337,26 +370,45 @@ export async function incrementField(
   field: string,
   delta = 1
 ): Promise<void> {
-  await getDb()
-    .collection(collectionName)
-    .doc(id)
-    .set({ [field]: FieldValue.increment(delta) }, { merge: true });
-
   const state = getCacheState();
   const entry = getOrCreateCollectionEntry(state, collectionName);
+  const now = Date.now();
+  try {
+    await getDb()
+      .collection(collectionName)
+      .doc(id)
+      .set({ [field]: FieldValue.increment(delta) }, { merge: true });
+  } catch (err) {
+    if (!process.env.VERCEL && isFirestoreQuotaError(err)) {
+      state.quotaBackoffUntil = now + QUOTA_BACKOFF_MS;
+      console.warn(`[localdb] Firestore increment quota exceeded on "${collectionName}/${id}"; updated local cache.`);
+    } else {
+      throw err;
+    }
+  }
+
   const existing = entry.docs.get(id) ?? {};
   const currentVal = typeof existing[field] === "number" ? (existing[field] as number) : 0;
   entry.docs.set(id, { ...existing, [field]: currentVal + delta });
-  entry.docFetchedAt.set(id, Date.now());
-  scheduleDiskPersist(state);
+  entry.docFetchedAt.set(id, now);
+  writeDiskSnapshot(state);
 }
 
 /** Delete a document */
 export async function deleteDoc(collectionName: string, id: string): Promise<void> {
-  await getDb().collection(collectionName).doc(id).delete();
   const state = getCacheState();
   const entry = getOrCreateCollectionEntry(state, collectionName);
+  try {
+    await getDb().collection(collectionName).doc(id).delete();
+  } catch (err) {
+    if (!process.env.VERCEL && isFirestoreQuotaError(err)) {
+      state.quotaBackoffUntil = Date.now() + QUOTA_BACKOFF_MS;
+      console.warn(`[localdb] Firestore delete quota exceeded on "${collectionName}/${id}"; removed from local cache.`);
+    } else {
+      throw err;
+    }
+  }
   entry.docs.delete(id);
   entry.docFetchedAt.delete(id);
-  scheduleDiskPersist(state);
+  writeDiskSnapshot(state);
 }

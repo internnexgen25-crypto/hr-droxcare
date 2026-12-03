@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { clearSessionCookies, getSessionUser } from "@/lib/authServer";
+import { syncScheduledResignations } from "@/lib/resignationService";
 
 export const dynamic = "force-dynamic";
 
@@ -9,6 +10,7 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(req: NextRequest) {
   try {
+    await syncScheduledResignations();
     const roleParam = req.nextUrl.searchParams.get("role");
     const preferredRole =
       roleParam === "admin" || roleParam === "employee" ? roleParam : undefined;

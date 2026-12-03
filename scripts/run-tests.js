@@ -427,6 +427,49 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected active employee not to be excluded"
   );
   console.log("[PASS] payroll ex-employee month exclusion tests");
+
+  // 15. Resignation schedule helpers ("after next month" & next-month transition)
+  const ru = loadTsModule("lib/resignationUtils.ts");
+  const decRef = new Date("2026-12-03T10:00:00Z");
+  const afterNext = ru.computeDefaultResignationTransition(decRef, "after_next_month");
+  assert(
+    afterNext.lastWorkingDate === "2027-01-31" && afterNext.exEmployeeEffectiveDate === "2027-02-01",
+    `Expected Dec 2026 after-next-month transition 2027-01-31 -> 2027-02-01, got ${JSON.stringify(afterNext)}`
+  );
+  const nextMonthOnly = ru.computeDefaultResignationTransition(decRef, "next_month");
+  assert(
+    nextMonthOnly.lastWorkingDate === "2026-12-31" && nextMonthOnly.exEmployeeEffectiveDate === "2027-01-01",
+    `Expected Dec 2026 next-month transition 2026-12-31 -> 2027-01-01, got ${JSON.stringify(nextMonthOnly)}`
+  );
+  assert(
+    ru.previousDayYmd("2027-02-01") === "2027-01-31",
+    "Expected previousDayYmd('2027-02-01') to equal '2027-01-31'"
+  );
+  assert(
+    payroll.hasEmployeeLeftBeforeMonth({ isExEmployee: true, exEmployeeAt: afterNext.exEmployeeEffectiveDate }, "Jan 2027") === false,
+    "Expected employee resigning effective 2027-02-01 to stay active in Jan 2027"
+  );
+  assert(
+    payroll.hasEmployeeLeftBeforeMonth({ isExEmployee: true, exEmployeeAt: afterNext.exEmployeeEffectiveDate }, "Feb 2027") === true,
+    "Expected employee resigning effective 2027-02-01 to be excluded starting Feb 2027"
+  );
+  assert(
+    typeof es.sendResignationOtpEmail === "function" &&
+      typeof es.sendResignationAdminRequestEmail === "function" &&
+      typeof es.sendResignationStatusEmail === "function",
+    "Expected resignation OTP and status email helpers to be exported from emailService"
+  );
+  console.log("[PASS] resignation schedule & auto ex-employee transition tests");
+
+  // 16. localdb Firestore quota error detection
+  const ldb = loadTsModule("lib/localdb.ts");
+  assert(
+    ldb.isFirestoreQuotaError({ code: 8, details: "Quota exceeded." }) === true &&
+      ldb.isFirestoreQuotaError({ code: "RESOURCE_EXHAUSTED" }) === true &&
+      ldb.isFirestoreQuotaError({ code: 5, message: "Not found" }) === false,
+    "Expected isFirestoreQuotaError to classify quota/transient gRPC codes accurately"
+  );
+  console.log("[PASS] localdb Firestore quota detection tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

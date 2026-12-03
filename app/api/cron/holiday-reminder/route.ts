@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/authServer";
 import { runTomorrowHolidayReminderCheck } from "@/lib/holidayDispatch";
+import { syncScheduledResignations } from "@/lib/resignationService";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -35,13 +36,18 @@ async function handleHolidayReminder(req: NextRequest) {
     const refDateStr = bodyParams.date ?? searchParams.get("date");
     const referenceDate = refDateStr ? new Date(`${refDateStr}T12:00:00Z`) : new Date();
 
+    const movedToExEmployees = await syncScheduledResignations({
+      force: true,
+      referenceDate: Number.isNaN(referenceDate.getTime()) ? new Date() : referenceDate,
+    });
+
     const result = await runTomorrowHolidayReminderCheck({
       referenceDate: Number.isNaN(referenceDate.getTime()) ? new Date() : referenceDate,
       force,
       triggerSource: "cron",
     });
 
-    return NextResponse.json(result, { status: 200 });
+    return NextResponse.json({ ...result, movedToExEmployees }, { status: 200 });
   } catch (error) {
     console.error("Holiday reminder cron error:", error);
     return NextResponse.json(

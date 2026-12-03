@@ -14,6 +14,7 @@ import {
   getPreviousPayrollMonth,
 } from "@/lib/payslipScheduleUtils";
 import { runTomorrowHolidayReminderCheck } from "@/lib/holidayDispatch";
+import { syncScheduledResignations } from "@/lib/resignationService";
 import {
   HOLIDAY_REMINDER_CRON_EXPRESSION,
   HOLIDAY_REMINDER_TIMEZONE,
@@ -211,6 +212,10 @@ export function startPayrollScheduler(): boolean {
         holidayCron,
         async () => {
           try {
+            const movedCount = await syncScheduledResignations({ force: true });
+            if (movedCount > 0) {
+              console.log(`[Resignation Auto-Scheduler] Moved ${movedCount} approved resignation(s) to Ex-Employees`);
+            }
             const res = await runTomorrowHolidayReminderCheck({ triggerSource: "cron" });
             console.log("[Holiday Reminder Scheduler] Daily check:", res.message);
           } catch (err) {

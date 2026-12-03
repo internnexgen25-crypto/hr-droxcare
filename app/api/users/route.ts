@@ -4,6 +4,7 @@ import { User } from "@/lib/types";
 import { ensurePayslipsForAllEmployees, recalculatePayslipsForEmployee } from "@/lib/payroll";
 import { requireAdmin, requireAuth } from "@/lib/authServer";
 import { hashPassword } from "@/lib/password";
+import { syncScheduledResignations } from "@/lib/resignationService";
 import {
   isDirectPayslipEmployee,
   resolveSalaryConfig,
@@ -14,6 +15,7 @@ import {
 // GET /api/users — list all users (admin) or self (employee)
 export async function GET(req: NextRequest) {
   try {
+    await syncScheduledResignations();
     const auth = await requireAuth(req);
     if (auth.error) return auth.error;
 

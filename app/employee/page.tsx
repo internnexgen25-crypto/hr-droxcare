@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { User, Attendance, LeaveRequest, Policies, WfhRequest } from "@/lib/types";
+import { User, Attendance, LeaveRequest, Policies, WfhRequest, ResignationRequest } from "@/lib/types";
 import { createPayslipPdfBytes } from "@/lib/payslipGenerator";
 import type { PayslipMonthGroup, PayslipRecord } from "@/lib/payroll";
 import { mapPayslipRecordToPdfInput } from "@/lib/payslipMapping";
@@ -19,8 +19,9 @@ import { AttendanceDayEntry, MonthlyAttendanceData } from "@/types/attendance";
 import { calculateEmployeeLeaveStats } from "@/lib/leaveCalculation";
 import { mergeNormalizedAttendanceRecords, safeLeavesCount } from "@/lib/attendanceCount";
 import { createEmployeeReportPdfBytes } from "@/lib/employeeReportPdf";
+import { formatResignationDateDisplay } from "@/lib/resignationUtils";
 
-type Tab = "dashboard" | "payslip" | "leave" | "wfh" | "policies" | "profile";
+type Tab = "dashboard" | "payslip" | "leave" | "wfh" | "resignation" | "policies" | "profile";
 
 // ─── Month range helpers ──────────────────────────────────────────────────────
 type EmpAttRec = {
@@ -163,6 +164,21 @@ export default function EmployeePage() {
   const [profileMsg, setProfileMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [generatingReport, setGeneratingReport] = useState(false);
 
+  // Resignation requests
+  const [myResignations, setMyResignations] = useState<ResignationRequest[]>([]);
+  const [loadingResignations, setLoadingResignations] = useState(false);
+  const [resignationForm, setResignationForm] = useState({
+    reason: "",
+    requestedLastWorkingDate: "",
+    details: "",
+  });
+  const [submittingResignation, setSubmittingResignation] = useState(false);
+  const [resignationOtpStep, setResignationOtpStep] = useState<"form" | "verify">("form");
+  const [resignationOtpCode, setResignationOtpCode] = useState("");
+  const [resignationConfirmText, setResignationConfirmText] = useState("");
+  const [withdrawingResignationId, setWithdrawingResignationId] = useState<string | null>(null);
+  const [resignationMsg, setResignationMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
   // ─── Auth check + refresh user from DB ────────────────────────────────────
   useEffect(() => {
     let active = true;
@@ -286,14 +302,30 @@ export default function EmployeePage() {
     }
   }, []);
 
+  // ─── Fetch resignations ─────────────────────────────────────────────────────
+  const fetchResignations = useCallback(async () => {
+    setLoadingResignations(true);
+    try {
+      const res = await fetch("/api/resignations?scope=employee", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      setMyResignations(data.resignations || []);
+    } catch {
+      // Ignore transient network errors
+    } finally {
+      setLoadingResignations(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!currentUser) return;
     fetchMonthlyAttendance();
     if (activeTab === "dashboard" || activeTab === "leave") fetchLeaves(currentUser.id);
     if (activeTab === "dashboard" || activeTab === "leave" || activeTab === "wfh") fetchWfh(currentUser.id);
+    if (activeTab === "dashboard" || activeTab === "resignation") fetchResignations();
     if (activeTab === "dashboard" || activeTab === "policies" || activeTab === "wfh" || activeTab === "leave") fetchPolicies();
     if (activeTab === "dashboard" || activeTab === "payslip") fetchPayslipGroups();
-  }, [activeTab, currentUser, fetchLeaves, fetchPayslipGroups, fetchPolicies, fetchMonthlyAttendance, fetchWfh]);
+  }, [activeTab, currentUser, fetchLeaves, fetchPayslipGroups, fetchPolicies, fetchMonthlyAttendance, fetchWfh, fetchResignations]);
 
   useEffect(() => {
     if (!wfhForm.fromDate || !wfhForm.toDate || !policies) {
@@ -771,7 +803,11 @@ export default function EmployeePage() {
     .filter((l) => !l.employeeHidden)
     .slice(0, 6);
   const pendingMyWfh = myWfh.filter((w) => !w.employeeHidden && w.status === "pending" && !w.deletionRequested);
-  const totalEmpAlerts = pendingMyLeaves.length + pendingMyWfh.length;
+  const activeResignation =
+    myResignations.find(
+      (r) => r.status === "pending" || r.status === "discussion" || r.status === "approved"
+    ) ?? null;
+  const totalEmpAlerts = pendingMyLeaves.length + pendingMyWfh.length + (activeResignation ? 1 : 0);
 
   const salarySummary = getEmployeeSalarySummary(currentUser);
   const basicSalary = salarySummary.basic;
@@ -1098,6 +1134,149 @@ export default function EmployeePage() {
     }
   };
 
+  async function handleSendResignationOtp() {
+    if (!currentUser) return;
+    if (!resignationForm.reason.trim()) {
+      setResignationMsg({ type: "error", text: "Please specify your reason for resignation." });
+      return;
+    }
+    if (resignationConfirmText.trim().toUpperCase() !== "RESIGN") {
+      setResignationMsg({
+        type: "error",
+        text: 'Danger Zone guard: please type "RESIGN" to request verification OTP.',
+      });
+      return;
+    }
+    setSubmittingResignation(true);
+    setResignationMsg(null);
+    try {
+      const res = await fetch("/api/resignations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "send_submit_otp",
+          expectedUserId: currentUser.id,
+          reason: resignationForm.reason.trim(),
+          confirmText: resignationConfirmText.trim(),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok) {
+        setResignationMsg({
+          type: "error",
+          text: data.error || "Could not send verification OTP.",
+        });
+        return;
+      }
+      setResignationOtpStep("verify");
+      setResignationOtpCode("");
+      setResignationMsg({
+        type: "success",
+        text: data.message || `6-digit verification OTP sent to ${currentUser.email}.`,
+      });
+    } catch {
+      setResignationMsg({ type: "error", text: "Network error sending verification OTP." });
+    } finally {
+      setSubmittingResignation(false);
+    }
+  }
+
+  async function handleSubmitResignation(e: React.FormEvent) {
+    e.preventDefault();
+    if (!currentUser) return;
+    if (resignationOtpStep !== "verify") {
+      await handleSendResignationOtp();
+      return;
+    }
+    if (!resignationForm.reason.trim()) {
+      setResignationMsg({ type: "error", text: "Please specify your reason for resignation." });
+      return;
+    }
+    if (resignationConfirmText.trim().toUpperCase() !== "RESIGN") {
+      setResignationMsg({ type: "error", text: 'Please type "RESIGN" to confirm submission.' });
+      return;
+    }
+    if (!resignationOtpCode.trim()) {
+      setResignationMsg({ type: "error", text: "Please enter the 6-digit OTP sent to your email." });
+      return;
+    }
+    setSubmittingResignation(true);
+    setResignationMsg(null);
+    try {
+      const res = await fetch("/api/resignations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "submit",
+          expectedUserId: currentUser.id,
+          reason: resignationForm.reason.trim(),
+          requestedLastWorkingDate: resignationForm.requestedLastWorkingDate || undefined,
+          details: resignationForm.details.trim(),
+          confirmText: resignationConfirmText.trim(),
+          otpCode: resignationOtpCode.trim(),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        adminEmailSent?: boolean;
+        employeeEmailSent?: boolean;
+        message?: string;
+      };
+      if (!res.ok) {
+        setResignationMsg({ type: "error", text: data.error || "Failed to submit resignation." });
+        return;
+      }
+      setResignationForm({ reason: "", requestedLastWorkingDate: "", details: "" });
+      setResignationConfirmText("");
+      setResignationOtpCode("");
+      setResignationOtpStep("form");
+      const emailInfo = data.adminEmailSent
+        ? "HR Admin notified and confirmation email sent."
+        : "Saved in portal (check SMTP settings if notification email did not send).";
+      setResignationMsg({
+        type: "success",
+        text: `${data.message || "Resignation submitted."} ${emailInfo}`,
+      });
+      await fetchResignations();
+    } catch {
+      setResignationMsg({ type: "error", text: "Network error submitting resignation." });
+    } finally {
+      setSubmittingResignation(false);
+    }
+  }
+
+  async function handleWithdrawResignation(resignationId: string) {
+    setWithdrawingResignationId(resignationId);
+    setResignationMsg(null);
+    try {
+      const res = await fetch("/api/resignations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "withdraw",
+          resignationId,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+      if (!res.ok) {
+        setResignationMsg({ type: "error", text: data.error || "Could not withdraw resignation." });
+        return;
+      }
+      setResignationMsg({
+        type: "success",
+        text: data.message || "Resignation withdrawn cleanly.",
+      });
+      await fetchResignations();
+    } catch {
+      setResignationMsg({ type: "error", text: "Network error withdrawing resignation." });
+    } finally {
+      setWithdrawingResignationId(null);
+    }
+  }
+
   // ─── UI ──────────────────────────────────────────────────────────────────────
   const greetingHour = new Date().getHours();
   const greetingText = greetingHour < 12 ? "Good Morning" : greetingHour < 17 ? "Good Afternoon" : "Good Evening";
@@ -1107,6 +1286,7 @@ export default function EmployeePage() {
     { id: "payslip", label: "My Payslips", icon: "M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" },
     { id: "leave", label: "Leave Requests", badge: pendingMyLeaves.length, icon: "M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" },
     { id: "wfh", label: "Work From Home", badge: pendingMyWfh.length, icon: "M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" },
+    { id: "resignation", label: "Resignation", badge: activeResignation ? 1 : 0, icon: "M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" },
     { id: "policies", label: "Holidays & Policies", icon: "M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" },
     { id: "profile", label: "Profile Settings", icon: "M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" },
   ];
@@ -1244,6 +1424,34 @@ export default function EmployeePage() {
                       </button>
                     </div>
                     <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                      {activeResignation && (
+                        <button
+                          onClick={() => {
+                            setNotificationsOpen(false);
+                            setActiveTab("resignation");
+                          }}
+                          className="w-full text-left px-4 py-3 bg-blue-50/70 hover:bg-blue-100/70 transition-colors flex items-start gap-2.5"
+                        >
+                          <span className="w-2 h-2 rounded-full bg-blue-600 mt-1.5 shrink-0" />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-slate-800">
+                              Resignation •{" "}
+                              {activeResignation.status === "discussion"
+                                ? "Discussion / Call Scheduled"
+                                : activeResignation.status === "approved"
+                                ? "Approved"
+                                : "Pending Review"}
+                            </div>
+                            <div className="text-[11px] text-slate-600 truncate mt-0.5">
+                              {activeResignation.status === "discussion"
+                                ? activeResignation.discussionCallAt || activeResignation.discussionNote || "Check message from HR"
+                                : activeResignation.status === "approved"
+                                ? `Last Day: ${formatResignationDateDisplay(activeResignation.lastWorkingDate)} • Ex-Emp: ${formatResignationDateDisplay(activeResignation.exEmployeeEffectiveDate)}`
+                                : activeResignation.reason}
+                            </div>
+                          </div>
+                        </button>
+                      )}
                       {plRemaining <= 0 && (
                         <div className="px-4 py-3 bg-rose-50/70 text-xs text-rose-800 flex items-start gap-2.5">
                           <span className="w-2 h-2 rounded-full bg-rose-500 mt-1 shrink-0" />
@@ -1365,7 +1573,39 @@ export default function EmployeePage() {
         <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
         {/* ── Dashboard Tab ────────────────────────────────────────────────── */}
         {activeTab === "dashboard" && (
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 animate-enter">
+          <div className="space-y-6 animate-enter">
+            {activeResignation && (
+              <div
+                onClick={() => setActiveTab("resignation")}
+                className={`cursor-pointer rounded-2xl border px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all hover:shadow-md ${
+                  activeResignation.status === "approved"
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                    : activeResignation.status === "discussion"
+                    ? "bg-blue-50 border-blue-200 text-blue-900"
+                    : "bg-amber-50 border-amber-200 text-amber-900"
+                }`}
+              >
+                <div className="text-xs sm:text-sm">
+                  <span className="font-bold">
+                    Resignation Status:{" "}
+                    {activeResignation.status === "discussion"
+                      ? "Discussion / Call Scheduled"
+                      : activeResignation.status === "approved"
+                      ? "Approved"
+                      : "Pending Admin Review"}
+                  </span>
+                  <div className="text-xs opacity-90 mt-0.5">
+                    {activeResignation.status === "discussion"
+                      ? `${activeResignation.discussionCallAt ? `Call: ${activeResignation.discussionCallAt} • ` : ""}${activeResignation.discussionNote || "HR would like to discuss your resignation."}`
+                      : activeResignation.status === "approved"
+                      ? `Last Working Date: ${formatResignationDateDisplay(activeResignation.lastWorkingDate)} • Auto Ex-Employee Date: ${formatResignationDateDisplay(activeResignation.exEmployeeEffectiveDate)}`
+                      : `Submitted on ${formatResignationDateDisplay(activeResignation.submittedOn)} — Awaiting HR Admin review.`}
+                  </div>
+                </div>
+                <span className="text-xs font-bold underline shrink-0">View Timeline →</span>
+              </div>
+            )}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
             <div className="xl:col-span-8 space-y-6">
               {/* Hero Welcome Banner */}
               <div className="hris-banner rounded-3xl p-6 sm:p-8 text-white relative overflow-hidden shadow-xl shadow-black/20 animate-enter">
@@ -1688,6 +1928,7 @@ export default function EmployeePage() {
                 );
               })()}
             </div>
+          </div>
           </div>
         )}
 
@@ -3146,6 +3387,435 @@ export default function EmployeePage() {
                     </div>
                   )}
                 </form>
+
+                {/* Guarded Danger Zone entry inside Profile Settings */}
+                <div className="mt-6 rounded-2xl border border-rose-200 bg-rose-50/70 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs text-rose-900">
+                    <div className="font-bold text-rose-700">Danger Zone — Resignation</div>
+                    <p className="text-rose-700/90 mt-0.5">
+                      Submit a formal resignation request with email OTP verification and track HR approval status.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("resignation")}
+                    className="shrink-0 px-3.5 py-2 rounded-xl border border-rose-300 bg-white hover:bg-rose-600 text-rose-700 hover:text-white text-xs font-bold transition-colors"
+                  >
+                    Open Resignation Danger Zone →
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ── Resignation Tab ───────────────────────────────────────────────── */}
+        {activeTab === "resignation" && (
+          <div className="space-y-6 animate-enter">
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-[#121214]">Resignation Portal</h2>
+              <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                Submit a formal resignation request, track HR discussions/calls, and receive email updates at every step. Approved resignations transition to Ex-Employees automatically after the notice schedule.
+              </p>
+            </div>
+
+            {resignationMsg && (
+              <div
+                className={`rounded-xl px-4 py-3 text-xs sm:text-sm font-medium border ${
+                  resignationMsg.type === "success"
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                    : "bg-rose-50 border-rose-200 text-rose-700"
+                }`}
+              >
+                {resignationMsg.text}
+              </div>
+            )}
+
+            {activeResignation && (
+              <div
+                className={`hris-card p-5 sm:p-6 border-2 ${
+                  activeResignation.status === "approved"
+                    ? "border-emerald-300 bg-emerald-50/40"
+                    : activeResignation.status === "discussion"
+                    ? "border-blue-300 bg-blue-50/40"
+                    : "border-amber-300 bg-amber-50/40"
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Active Request
+                      </span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase ${
+                          activeResignation.status === "approved"
+                            ? "bg-emerald-600 text-white"
+                            : activeResignation.status === "discussion"
+                            ? "bg-blue-600 text-white"
+                            : "bg-amber-500 text-white"
+                        }`}
+                      >
+                        {activeResignation.status === "discussion"
+                          ? "Discussion / Call Scheduled"
+                          : activeResignation.status}
+                      </span>
+                    </div>
+                    <h3 className="text-base sm:text-lg font-bold text-[#121214]">
+                      Reason: {activeResignation.reason}
+                    </h3>
+                    {activeResignation.details && (
+                      <p className="text-xs sm:text-sm text-slate-600">{activeResignation.details}</p>
+                    )}
+
+                    {activeResignation.status === "discussion" && (
+                      <div className="mt-3 rounded-xl bg-white border border-blue-200 p-3.5 text-xs sm:text-sm text-blue-950 space-y-1">
+                        <div className="font-bold text-blue-700">HR Discussion / Call Update</div>
+                        {activeResignation.discussionCallAt && (
+                          <div>
+                            <span className="text-slate-500">Scheduled Call / Time:</span>{" "}
+                            <strong>{activeResignation.discussionCallAt}</strong>
+                          </div>
+                        )}
+                        {activeResignation.discussionNote && (
+                          <div>
+                            <span className="text-slate-500">Message from Admin:</span>{" "}
+                            {activeResignation.discussionNote}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {activeResignation.status === "approved" && (
+                      <div className="mt-3 rounded-xl bg-white border border-emerald-200 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs sm:text-sm">
+                        <div>
+                          <div className="text-slate-500 text-[11px] font-semibold uppercase">
+                            Approved Last Working Date
+                          </div>
+                          <div className="font-bold text-[#121214] mt-0.5">
+                            {formatResignationDateDisplay(activeResignation.lastWorkingDate)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500 text-[11px] font-semibold uppercase">
+                            Auto Move to Ex-Employees
+                          </div>
+                          <div className="font-bold text-amber-700 mt-0.5">
+                            {formatResignationDateDisplay(activeResignation.exEmployeeEffectiveDate)}
+                          </div>
+                        </div>
+                        {activeResignation.adminNote && (
+                          <div className="sm:col-span-2 text-xs text-slate-600 border-t border-slate-100 pt-2">
+                            <span className="font-semibold">Admin Remarks:</span> {activeResignation.adminNote}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {(activeResignation.status === "pending" || activeResignation.status === "discussion") && (
+                    <button
+                      type="button"
+                      disabled={withdrawingResignationId === activeResignation.id}
+                      onClick={() => handleWithdrawResignation(activeResignation.id!)}
+                      className="shrink-0 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 transition-colors disabled:opacity-60"
+                    >
+                      {withdrawingResignationId === activeResignation.id
+                        ? "Withdrawing..."
+                        : "Withdraw Request"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Submit Form — Danger Zone */}
+              <div className="lg:col-span-5">
+                <form
+                  onSubmit={handleSubmitResignation}
+                  className="rounded-3xl border-2 border-rose-200 bg-white overflow-hidden shadow-lg shadow-rose-950/5"
+                >
+                  <div className="bg-[#121214] px-5 py-4 border-b border-rose-500/30">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 text-[10px] font-bold uppercase tracking-wider mb-1">
+                      ⚠ Danger Zone
+                    </div>
+                    <h3 className="text-base font-bold text-white">Submit Resignation</h3>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      Protected by typed confirmation &amp; 6-digit email OTP verification.
+                    </p>
+                  </div>
+
+                  <div className="p-5 sm:p-6 space-y-4">
+                    <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-900 leading-relaxed">
+                      <strong>High-Risk Action:</strong> Submitting notifies HR Admin and initiates formal offboarding. Once approved, your account transitions to <strong>Ex-Employees</strong> automatically after the notice period.
+                    </div>
+
+                    {activeResignation ? (
+                      <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs text-slate-600">
+                        You already have an active resignation request (
+                        <strong className="capitalize">{activeResignation.status}</strong>). Track updates on the right or withdraw it if it is still pending/in discussion.
+                      </div>
+                    ) : (
+                      <>
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                            Primary Reason <span className="text-rose-500">*</span>
+                          </label>
+                          <select
+                            disabled={resignationOtpStep === "verify"}
+                            value={
+                              [
+                                "Career Growth / New Opportunity",
+                                "Personal / Family Reasons",
+                                "Relocation",
+                                "Higher Education",
+                                "Health Reasons",
+                              ].includes(resignationForm.reason)
+                                ? resignationForm.reason
+                                : resignationForm.reason
+                                ? "__custom__"
+                                : ""
+                            }
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === "__custom__") {
+                                setResignationForm((p) => ({ ...p, reason: "Other — " }));
+                              } else {
+                                setResignationForm((p) => ({ ...p, reason: val }));
+                              }
+                            }}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-rose-500 mb-2"
+                          >
+                            <option value="">Select reason...</option>
+                            <option value="Career Growth / New Opportunity">Career Growth / New Opportunity</option>
+                            <option value="Personal / Family Reasons">Personal / Family Reasons</option>
+                            <option value="Relocation">Relocation</option>
+                            <option value="Higher Education">Higher Education</option>
+                            <option value="Health Reasons">Health Reasons</option>
+                            <option value="__custom__">Other (specify below)</option>
+                          </select>
+                          <input
+                            type="text"
+                            required
+                            disabled={resignationOtpStep === "verify"}
+                            value={resignationForm.reason}
+                            onChange={(e) =>
+                              setResignationForm((p) => ({ ...p, reason: e.target.value }))
+                            }
+                            placeholder="Reason for resignation..."
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                            Preferred Last Working Date (Optional)
+                          </label>
+                          <input
+                            type="date"
+                            disabled={resignationOtpStep === "verify"}
+                            value={resignationForm.requestedLastWorkingDate}
+                            onChange={(e) =>
+                              setResignationForm((p) => ({
+                                ...p,
+                                requestedLastWorkingDate: e.target.value,
+                              }))
+                            }
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                          />
+                          <p className="text-[11px] text-slate-400 mt-1">
+                            Final relieving &amp; Ex-Employee transition date is confirmed by Admin on approval (default: after next month).
+                          </p>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                            Resignation Note / Handover Details
+                          </label>
+                          <textarea
+                            rows={3}
+                            disabled={resignationOtpStep === "verify"}
+                            value={resignationForm.details}
+                            onChange={(e) =>
+                              setResignationForm((p) => ({ ...p, details: e.target.value }))
+                            }
+                            placeholder="Share any handover notes or additional message for HR..."
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm resize-none disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-rose-700 mb-1.5">
+                            Type <span className="font-mono bg-rose-100 px-1.5 py-0.5 rounded">RESIGN</span> to confirm
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            disabled={resignationOtpStep === "verify"}
+                            placeholder="RESIGN"
+                            value={resignationConfirmText}
+                            onChange={(e) => setResignationConfirmText(e.target.value)}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-rose-200 text-sm font-mono uppercase disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                          />
+                        </div>
+
+                        {resignationOtpStep === "form" ? (
+                          <button
+                            type="button"
+                            onClick={handleSendResignationOtp}
+                            disabled={
+                              submittingResignation ||
+                              !resignationForm.reason.trim() ||
+                              resignationConfirmText.trim().toUpperCase() !== "RESIGN"
+                            }
+                            className="w-full py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-45 text-white text-sm font-bold shadow-lg shadow-rose-900/15 transition-all active:scale-95"
+                          >
+                            {submittingResignation
+                              ? "Sending Verification OTP..."
+                              : "Send Verification OTP to Registered Email"}
+                          </button>
+                        ) : (
+                          <div className="rounded-2xl border border-rose-300 bg-rose-50/70 p-4 space-y-3">
+                            <div>
+                              <label className="block text-xs font-bold text-rose-800 mb-1">
+                                Enter 6-Digit OTP Sent to {currentUser.email}
+                              </label>
+                              <input
+                                type="text"
+                                required
+                                maxLength={6}
+                                value={resignationOtpCode}
+                                onChange={(e) => setResignationOtpCode(e.target.value)}
+                                placeholder="6-digit OTP"
+                                className="w-full px-3.5 py-2.5 rounded-xl border border-rose-300 bg-white text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-rose-500"
+                              />
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="submit"
+                                disabled={submittingResignation || !resignationOtpCode.trim()}
+                                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold transition-colors"
+                              >
+                                {submittingResignation ? "Verifying & Submitting..." : "Verify OTP & Submit Resignation"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleSendResignationOtp}
+                                disabled={submittingResignation}
+                                className="px-3 py-2 rounded-xl bg-white border border-rose-200 hover:bg-rose-50 text-xs font-semibold text-rose-700"
+                              >
+                                Resend
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setResignationOtpStep("form");
+                                  setResignationOtpCode("");
+                                }}
+                                disabled={submittingResignation}
+                                className="px-3 py-2 text-xs font-semibold text-slate-500 hover:text-slate-700"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </form>
+              </div>
+
+              {/* Request History & Status Timeline */}
+              <div className="lg:col-span-7">
+                <div className="hris-card p-5 sm:p-6 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-base font-bold text-[#121214]">
+                      Request History &amp; Status Updates
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={fetchResignations}
+                      className="text-xs font-semibold text-[#FF5800] hover:text-[#B83D00]"
+                    >
+                      Refresh
+                    </button>
+                  </div>
+
+                  {loadingResignations ? (
+                    <p className="text-sm text-slate-400 py-6 text-center">Loading requests...</p>
+                  ) : myResignations.length === 0 ? (
+                    <div className="rounded-xl bg-slate-50 border border-slate-200 p-8 text-center text-xs sm:text-sm text-slate-400">
+                      You have not submitted any resignation requests.
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {myResignations.map((req) => (
+                        <div
+                          key={req.id}
+                          className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="text-sm font-bold text-[#121214]">{req.reason}</div>
+                              <div className="text-[11px] text-slate-400">
+                                Submitted on {formatResignationDateDisplay(req.submittedOn)}
+                                {req.requestedLastWorkingDate
+                                  ? ` • Preferred Last Day: ${formatResignationDateDisplay(req.requestedLastWorkingDate)}`
+                                  : ""}
+                              </div>
+                            </div>
+                            <span
+                              className={`px-2.5 py-1 rounded-full text-[11px] font-bold uppercase ${
+                                req.status === "approved"
+                                  ? "bg-emerald-100 text-emerald-700"
+                                  : req.status === "discussion"
+                                  ? "bg-blue-100 text-blue-700"
+                                  : req.status === "rejected"
+                                  ? "bg-rose-100 text-rose-700"
+                                  : req.status === "withdrawn"
+                                  ? "bg-slate-100 text-slate-600"
+                                  : "bg-amber-100 text-amber-700"
+                              }`}
+                            >
+                              {req.status === "discussion" ? "Discussion / Call" : req.status}
+                            </span>
+                          </div>
+
+                          {req.adminNote && (
+                            <div className="rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                              <span className="font-semibold">Admin Remarks:</span> {req.adminNote}
+                            </div>
+                          )}
+
+                          {Array.isArray(req.history) && req.history.length > 0 && (
+                            <div className="border-t border-slate-100 pt-2.5 space-y-1.5">
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                Status Timeline
+                              </div>
+                              {req.history.map((h, idx) => (
+                                <div key={idx} className="flex items-start gap-2 text-xs text-slate-600">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-[#FF5800] mt-1.5 shrink-0" />
+                                  <div className="flex-1">
+                                    <span className="font-semibold capitalize text-slate-800">
+                                      {h.status.replace(/_/g, " ")}
+                                    </span>
+                                    {h.actorName ? ` • ${h.actorName}` : ""}
+                                    {h.note ? `: ${h.note}` : ""}
+                                    <span className="text-[10px] text-slate-400 ml-1.5">
+                                      ({new Date(h.at).toLocaleString("en-IN")})
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </div>

@@ -147,3 +147,45 @@ export interface LeaveRequestWithNotification extends LeaveRequest {
   emailNotified?: boolean;
   emailNotifiedAt?: string;
 }
+
+export type ResignationStatus =
+  | "pending"
+  | "discussion"
+  | "approved"
+  | "rejected"
+  | "withdrawn";
+
+export interface ResignationHistoryEntry {
+  status: ResignationStatus | "auto_ex_employee";
+  note?: string;
+  actorName?: string;
+  at: string;
+}
+
+export interface ResignationRequest {
+  id?: string;
+  userId: string;
+  userName?: string;
+  userEmail?: string;
+  employeeCode?: string;
+  designation?: string;
+  department?: string;
+  reason: string;
+  details?: string;
+  requestedLastWorkingDate?: string;
+  status: ResignationStatus;
+  submittedOn: string;
+  createdAt: string;
+  updatedAt: string;
+  discussionNote?: string;
+  discussionCallAt?: string;
+  adminNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  approvedAt?: string;
+  lastWorkingDate?: string;
+  exEmployeeEffectiveDate?: string;
+  autoMovedToExEmployee?: boolean;
+  autoMovedAt?: string;
+  history?: ResignationHistoryEntry[];
+}
