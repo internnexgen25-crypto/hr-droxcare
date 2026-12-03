@@ -15,6 +15,8 @@ import SalaryCalculationBreakdown from "@/app/components/SalaryCalculationBreakd
 import DroxcareLogo from "@/app/components/DroxcareLogo";
 import DroxcareLoader from "@/app/components/DroxcareLoader";
 import TriangularAmbientBg from "@/app/components/TriangularAmbientBg";
+import { InstallAppButton } from "@/app/components/PwaInstallControl";
+import { ChangePasswordCard } from "@/app/components/ChangePasswordCard";
 import { AttendanceDayEntry, MonthlyAttendanceData } from "@/types/attendance";
 import { calculateEmployeeLeaveStats } from "@/lib/leaveCalculation";
 import { mergeNormalizedAttendanceRecords, safeLeavesCount } from "@/lib/attendanceCount";
@@ -3271,10 +3273,24 @@ export default function EmployeePage() {
                     </span>
                   </div>
                 </div>
+
+                {/* Download & Install App (PWA) Card */}
+                <div className="hris-card p-5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="font-bold text-xs text-[#121214]">Download HRIS App</h4>
+                    <span className="px-2 py-0.5 rounded-full bg-[#FFF4EE] text-[#FF5800] text-[10px] font-bold uppercase">
+                      Phone / PC
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Download &amp; install HRIS Portal directly on your phone or PC for 1-tap standalone access.
+                  </p>
+                  <InstallAppButton compact />
+                </div>
               </div>
 
               {/* Right 7 cols: Editable Name & Phone + Locked Email + OTP Save */}
-              <div className="lg:col-span-7">
+              <div className="lg:col-span-7 space-y-6">
                 <form onSubmit={handleVerifyAndSaveProfile} className="hris-card p-6 sm:p-7 space-y-5">
                   <div>
                     <h3 className="text-base sm:text-lg font-bold text-[#121214]">
@@ -3401,6 +3417,12 @@ export default function EmployeePage() {
                     </div>
                   )}
                 </form>
+
+                {/* Password Change Card */}
+                <ChangePasswordCard
+                  expectedUserId={currentUser.id}
+                  preferredRole="employee"
+                />
 
                 {/* Guarded Danger Zone entry inside Profile Settings */}
                 <div className="mt-6 rounded-2xl border border-rose-200 bg-rose-50/70 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

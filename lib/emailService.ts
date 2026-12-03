@@ -897,6 +897,41 @@ export async function sendProfileUpdateOtpEmail(
 }
 
 /**
+ * Send security confirmation notice after a user changes their password in Profile Settings.
+ */
+export async function sendPasswordChangedNoticeEmail(
+  userEmail: string,
+  userName: string
+): Promise<{ success: boolean; error?: string }> {
+  const html = buildBrandedEmailShell({
+    headerSubtitle: "Account Security",
+    badgeText: "PASSWORD UPDATED",
+    badgeBg: "#ECFDF5",
+    badgeColor: "#047857",
+    bodyHtml: `
+      <p style="margin:0 0 10px 0;font-size:15px;color:#121214;font-weight:700;">
+        Hello ${escapeEmailHtml(userName)},
+      </p>
+      <p style="margin:0 0 16px 0;font-size:14px;color:#424242;line-height:1.6;">
+        Your HRIS Portal account password was updated from Profile Settings. You can now use your new password on future sign-ins.
+      </p>
+      <div style="border:1px solid #E2E8F0;border-radius:12px;padding:12px 14px;background:#F8FAFC;font-size:12px;color:#475569;line-height:1.5;">
+        If you did not make this change, please reset your password immediately or notify HR Administration.
+      </div>
+    `,
+    footerSubnote: `Account: ${escapeEmailHtml(userEmail)}`,
+  });
+
+  return deliverBrandedMail({
+    to: userEmail,
+    subject: "HRIS Portal — Account Password Updated",
+    text: `Hello ${userName},\n\nYour HRIS Portal password was just updated from Profile Settings.\nIf you did not make this change, please contact HR Administration immediately.`,
+    html,
+    logLabel: "Password change notice",
+  });
+}
+
+/**
  * Send 6-digit OTP to a new email ID when Admin updates an employee's registered email.
  */
 export async function sendAdminEmailChangeOtpEmail(

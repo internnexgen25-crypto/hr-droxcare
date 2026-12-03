@@ -518,6 +518,84 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected deduction/reimbursement helper to support both % and fixed ₹ amount"
   );
   console.log("[PASS] salary increment/decrement % and amount calculation tests");
+
+  // 19. PWA manifest, exact PNG icon dimensions, SW & direct install control tests
+  const mf = loadTsModule("app/manifest.ts").default();
+  assert(
+    mf.display === "standalone" && mf.start_url === "/login" && Array.isArray(mf.icons) && mf.icons.length >= 2,
+    "Expected valid standalone PWA manifest with icons"
+  );
+  for (const ic of mf.icons) {
+    const iconDiskPath = path.join(process.cwd(), "public", ic.src.replace(/^\//, ""));
+    assert(fs.existsSync(iconDiskPath), `Expected PWA icon file to exist: ${iconDiskPath}`);
+    const pngBuf = fs.readFileSync(iconDiskPath);
+    const w = pngBuf.readUInt32BE(16);
+    const h = pngBuf.readUInt32BE(20);
+    assert(
+      `${w}x${h}` === ic.sizes,
+      `Expected ${ic.src} pixel dimensions ${w}x${h} to match manifest sizes ${ic.sizes}`
+    );
+  }
+  const swText = fs.readFileSync(path.join(process.cwd(), "public", "sw.js"), "utf8");
+  assert(
+    swText.includes('addEventListener("fetch"') && swText.includes("/api/"),
+    "Expected sw.js fetch handler that bypasses /api/"
+  );
+  const pwaCtrlText = fs.readFileSync(
+    path.join(process.cwd(), "app", "components", "PwaInstallControl.tsx"),
+    "utf8"
+  );
+  assert(
+    !pwaCtrlText.toLowerCase().includes("browser menu") &&
+      pwaCtrlText.includes("waitForInstallPrompt") &&
+      pwaCtrlText.includes("promptEvt.prompt()"),
+    "Expected PwaInstallControl to trigger direct installation without browser-menu fallback"
+  );
+  console.log("[PASS] PWA manifest, 192/512 PNG icons, SW & direct install tests");
+
+  // 20. Profile Settings password change validation & Nov 16 ex-employee exclusion checks
+  const pwdCheckWrong = pwd.validatePasswordChange({
+    currentPassword: "wrong",
+    newPassword: "NewSecret#123",
+    confirmPassword: "NewSecret#123",
+    storedPassword: hashed,
+  });
+  assert(pwdCheckWrong.ok === false && pwdCheckWrong.status === 401, "Expected wrong current password to fail with 401");
+
+  const pwdCheckMismatch = pwd.validatePasswordChange({
+    currentPassword: "Secret#123",
+    newPassword: "NewSecret#123",
+    confirmPassword: "Other#123",
+    storedPassword: hashed,
+  });
+  assert(pwdCheckMismatch.ok === false && pwdCheckMismatch.status === 400, "Expected mismatch to fail with 400");
+
+  const pwdCheckSame = pwd.validatePasswordChange({
+    currentPassword: "Secret#123",
+    newPassword: "Secret#123",
+    confirmPassword: "Secret#123",
+    storedPassword: hashed,
+  });
+  assert(pwdCheckSame.ok === false && pwdCheckSame.status === 400, "Expected reusing same password to fail");
+
+  const pwdCheckValid = pwd.validatePasswordChange({
+    currentPassword: "Secret#123",
+    newPassword: "NewSecret#456",
+    confirmPassword: "NewSecret#456",
+    storedPassword: hashed,
+  });
+  assert(
+    pwdCheckValid.ok === true && pwd.verifyPassword("NewSecret#456", pwdCheckValid.hashedPassword).valid === true,
+    "Expected valid password change to produce verifiable scrypt hash"
+  );
+
+  const nov16Ex = { isExEmployee: true, exEmployeeAt: "2026-11-16" };
+  assert(
+    payroll.hasEmployeeLeftBeforeMonth(nov16Ex, "Nov 2026") === false &&
+      payroll.hasEmployeeLeftBeforeMonth(nov16Ex, "Dec 2026") === true,
+    "Expected 16 Nov ex-employee to remain eligible for Nov 2026 and be excluded from Dec 2026"
+  );
+  console.log("[PASS] Profile Settings password change & Nov 16 ex-employee exclusion tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

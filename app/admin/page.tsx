@@ -13,6 +13,8 @@ import EmployeeCalendarModal from "@/app/components/EmployeeCalendarModal";
 import DroxcareLogo from "@/app/components/DroxcareLogo";
 import DroxcareLoader from "@/app/components/DroxcareLoader";
 import TriangularAmbientBg from "@/app/components/TriangularAmbientBg";
+import { InstallAppButton } from "@/app/components/PwaInstallControl";
+import { ChangePasswordCard } from "@/app/components/ChangePasswordCard";
 import { AttendanceDayEntry, AttendanceRecord, MonthlyAttendanceData, YearHistoryEntry } from "@/types/attendance";
 import { parseAttendanceFile } from "@/utils/attendanceParser";
 import type { PayslipMonthGroup, PayslipRecord } from "@/lib/payroll";
@@ -33,7 +35,7 @@ import {
   type AdjustmentMode,
 } from "@/lib/salaryAdjustment";
 
-type Tab = "dashboard" | "employees" | "ex-employees" | "payslip" | "attendance" | "leaves" | "wfh" | "resignations" | "policies" | "logs" | "history" | "add-employee";
+type Tab = "dashboard" | "employees" | "ex-employees" | "payslip" | "attendance" | "leaves" | "wfh" | "resignations" | "policies" | "logs" | "history" | "add-employee" | "profile";
 type EditableDayStatus = "present" | "absent" | "leave" | "wfh" | "halfday";
 type LeaveType = "SL" | "PL" | "CL";
 
@@ -680,6 +682,17 @@ export default function AdminPage() {
     absentDeduction: 0,
   });
 
+  // Admin Profile Settings (OTP sent to registered email)
+  const [adminProfileForm, setAdminProfileForm] = useState({
+    name: "",
+    phone: "",
+    photoUrl: "",
+  });
+  const [adminProfileOtpStep, setAdminProfileOtpStep] = useState<"edit" | "verify">("edit");
+  const [adminProfileOtpCode, setAdminProfileOtpCode] = useState("");
+  const [adminProfileSaving, setAdminProfileSaving] = useState(false);
+  const [adminProfileMsg, setAdminProfileMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
   // Context Menu for "Make Admin"
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; user: Omit<User, "password"> } | null>(null);
   const [confirmingRoleChange, setConfirmingRoleChange] = useState<Omit<User, "password"> | null>(null);
@@ -705,7 +718,14 @@ export default function AdminPage() {
           if (active) router.push("/login");
           return;
         }
-        if (active) setCurrentUser(data.user);
+        if (active) {
+          setCurrentUser(data.user);
+          setAdminProfileForm({
+            name: data.user.name || "",
+            phone: data.user.phone || "",
+            photoUrl: data.user.photoUrl || "",
+          });
+        }
       } catch {
         if (active) router.push("/login");
       }
@@ -722,6 +742,135 @@ export default function AdminPage() {
     window.addEventListener("click", handleClick);
     return () => window.removeEventListener("click", handleClick);
   }, []);
+
+  const handleAdminProfilePhotoPick = async (file: File) => {
+    if (!file.type.startsWith("image/")) {
+      setAdminProfileMsg({ type: "error", text: "Please select a valid image file (PNG/JPG)." });
+      return;
+    }
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const img = new Image();
+          img.onload = () => {
+            const size = 256;
+            const canvas = document.createElement("canvas");
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) {
+              reject(new Error("Canvas unavailable"));
+              return;
+            }
+            const scale = Math.max(size / img.width, size / img.height);
+            const dw = img.width * scale;
+            const dh = img.height * scale;
+            ctx.drawImage(img, (size - dw) / 2, (size - dh) / 2, dw, dh);
+            resolve(canvas.toDataURL("image/jpeg", 0.85));
+          };
+          img.onerror = reject;
+          img.src = String(reader.result || "");
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      setAdminProfileForm((prev) => ({ ...prev, photoUrl: dataUrl }));
+      setAdminProfileMsg({
+        type: "success",
+        text: "Photo selected. Verify with OTP sent to your registered email to save.",
+      });
+    } catch {
+      setAdminProfileMsg({ type: "error", text: "Could not read selected image file." });
+    }
+  };
+
+  const handleSendAdminProfileOtp = async () => {
+    if (!currentUser) return;
+    if (!adminProfileForm.name.trim()) {
+      setAdminProfileMsg({ type: "error", text: "Full name cannot be empty." });
+      return;
+    }
+    setAdminProfileSaving(true);
+    setAdminProfileMsg(null);
+    try {
+      const res = await fetch("/api/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "send_profile_otp",
+          expectedUserId: currentUser.id,
+          preferredRole: "admin",
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAdminProfileMsg({
+          type: "error",
+          text: data.error || "Could not send verification OTP to your registered email.",
+        });
+        return;
+      }
+      setAdminProfileOtpStep("verify");
+      setAdminProfileOtpCode("");
+      setAdminProfileMsg({
+        type: "success",
+        text: data.message || `Verification OTP sent to ${currentUser.email}.`,
+      });
+    } catch {
+      setAdminProfileMsg({ type: "error", text: "Network error while sending verification OTP." });
+    } finally {
+      setAdminProfileSaving(false);
+    }
+  };
+
+  const handleVerifyAndSaveAdminProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    setAdminProfileSaving(true);
+    setAdminProfileMsg(null);
+    try {
+      const res = await fetch("/api/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "verify_and_save_profile",
+          expectedUserId: currentUser.id,
+          preferredRole: "admin",
+          code: adminProfileOtpCode.trim(),
+          name: adminProfileForm.name.trim(),
+          phone: adminProfileForm.phone.trim(),
+          photoUrl: adminProfileForm.photoUrl,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAdminProfileMsg({
+          type: "error",
+          text: data.error || "OTP verification failed.",
+        });
+        return;
+      }
+      if (data.user) {
+        setCurrentUser(data.user);
+        setAdminProfileForm({
+          name: data.user.name || "",
+          phone: data.user.phone || "",
+          photoUrl: data.user.photoUrl || "",
+        });
+      }
+      setAdminProfileOtpStep("edit");
+      setAdminProfileOtpCode("");
+      setAdminProfileMsg({
+        type: "success",
+        text: data.message || "Admin profile updated successfully.",
+      });
+    } catch {
+      setAdminProfileMsg({ type: "error", text: "Network error while saving profile." });
+    } finally {
+      setAdminProfileSaving(false);
+    }
+  };
 
   // ─── Fetch employees ────────────────────────────────────────────────────────
   const fetchEmployees = useCallback(async () => {
@@ -2244,6 +2393,7 @@ export default function AdminPage() {
     { id: "logs", label: "Audit Logs", icon: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" },
     { id: "history", label: "Year History", icon: "M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" },
     { id: "add-employee", label: "Add Employee", badge: unconfiguredEmployees.length, icon: "M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z" },
+    { id: "profile", label: "Profile Settings", icon: "M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" },
   ];
 
   return (
@@ -2777,15 +2927,29 @@ export default function AdminPage() {
                 <span>+ Add New</span>
               </button>
 
-              <div className="flex items-center gap-2.5 pl-2 border-l border-slate-200">
-                <div className="w-9 h-9 rounded-full bg-gradient-to-br from-[#FF5800] to-[#1B1319] text-white font-bold text-sm flex items-center justify-center shadow-sm">
-                  {currentUser.name?.[0]?.toUpperCase() || "A"}
-                </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab("profile")}
+                title="Open Admin Profile Settings"
+                className="flex items-center gap-2.5 pl-2 border-l border-slate-200 hover:opacity-90 transition-opacity"
+              >
+                {currentUser.photoUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={currentUser.photoUrl}
+                    alt={currentUser.name}
+                    className="w-9 h-9 rounded-full object-cover border border-[#FFAC80] shadow-sm"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-full bg-gradient-to-br from-[#FF5800] to-[#1B1319] text-white font-bold text-sm flex items-center justify-center shadow-sm">
+                    {currentUser.name?.[0]?.toUpperCase() || "A"}
+                  </div>
+                )}
                 <div className="hidden md:block text-left">
                   <div className="text-xs font-bold text-[#121214] leading-tight">{currentUser.name}</div>
                   <div className="text-[10px] text-[#424242] font-medium">HR Administrator</div>
                 </div>
-              </div>
+              </button>
             </div>
           </div>
         </header>
@@ -7953,6 +8117,225 @@ export default function AdminPage() {
             </div>
           );
         })()}
+
+        {/* ── Admin Profile Settings Tab ──────────────────────────────────── */}
+        {activeTab === "profile" && (
+          <div className="space-y-6 animate-enter">
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-[#121214]">Admin Profile &amp; App Settings</h2>
+              <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                Manage your administrator profile photo, contact details (with OTP verification), or install HRIS Portal as a native app on Phone / PC.
+              </p>
+            </div>
+
+            {adminProfileMsg && (
+              <div
+                className={`rounded-xl px-4 py-3 text-xs sm:text-sm font-medium border ${
+                  adminProfileMsg.type === "success"
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                    : "bg-rose-50 border-rose-200 text-rose-700"
+                }`}
+              >
+                {adminProfileMsg.text}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Left 5 cols: Profile Photo + Install Web App */}
+              <div className="lg:col-span-5 space-y-6">
+                <div className="hris-card p-6 flex flex-col items-center text-center">
+                  {adminProfileForm.photoUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={adminProfileForm.photoUrl}
+                      alt={adminProfileForm.name || currentUser.name}
+                      className="w-28 h-28 rounded-full object-cover border-4 border-[#FFAC80] shadow-lg"
+                    />
+                  ) : (
+                    <div className="w-28 h-28 rounded-full bg-gradient-to-br from-[#FF5800] to-[#1B1319] text-white font-extrabold text-3xl flex items-center justify-center shadow-lg">
+                      {(adminProfileForm.name || currentUser.name)?.[0]?.toUpperCase() || "A"}
+                    </div>
+                  )}
+
+                  <h3 className="mt-4 text-lg font-bold text-[#121214]">
+                    {adminProfileForm.name || currentUser.name}
+                  </h3>
+                  <p className="text-xs text-[#FF5800] font-semibold mt-0.5">
+                    {currentUser.designation || "HR Administrator"}
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1">{currentUser.email}</p>
+
+                  <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                    <label className="cursor-pointer px-4 py-2 rounded-xl bg-[#FFF4EE] hover:bg-[#FFE5D6] text-[#B83D00] text-xs font-bold transition-colors">
+                      <span>Upload Photo</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) handleAdminProfilePhotoPick(file);
+                          e.target.value = "";
+                        }}
+                      />
+                    </label>
+                    {adminProfileForm.photoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setAdminProfileForm((prev) => ({ ...prev, photoUrl: "" }))}
+                        className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-semibold transition-colors"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Download & Install App (PWA) Card */}
+                <div className="hris-card p-5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="font-bold text-xs text-[#121214]">Download HRIS App</h4>
+                    <span className="px-2 py-0.5 rounded-full bg-[#FFF4EE] text-[#FF5800] text-[10px] font-bold uppercase">
+                      Phone / PC
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Download &amp; install HRIS Portal directly on your phone or PC for 1-tap standalone access.
+                  </p>
+                  <InstallAppButton compact />
+                </div>
+              </div>
+
+              {/* Right 7 cols: Admin Info Form + OTP Save + Change Password */}
+              <div className="lg:col-span-7 space-y-6">
+                <form onSubmit={handleVerifyAndSaveAdminProfile} className="hris-card p-6 sm:p-7 space-y-5">
+                  <div>
+                    <h3 className="text-base sm:text-lg font-bold text-[#121214]">
+                      Administrator Details
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Profile updates require a 6-digit verification OTP sent to your registered admin email.
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <label className="text-xs font-bold text-slate-700">
+                        Registered Email / Login ID
+                      </label>
+                      <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-bold uppercase">
+                        Admin Account
+                      </span>
+                    </div>
+                    <input
+                      type="email"
+                      value={currentUser.email}
+                      disabled
+                      readOnly
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white/70 text-sm text-slate-500 font-medium cursor-not-allowed"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Full Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={adminProfileForm.name}
+                      onChange={(e) =>
+                        setAdminProfileForm((prev) => ({ ...prev, name: e.target.value }))
+                      }
+                      placeholder="Enter your full name"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Phone Number
+                    </label>
+                    <input
+                      type="tel"
+                      value={adminProfileForm.phone}
+                      onChange={(e) =>
+                        setAdminProfileForm((prev) => ({ ...prev, phone: e.target.value }))
+                      }
+                      placeholder="e.g. +91 98765 43210"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+                    />
+                  </div>
+
+                  {adminProfileOtpStep === "edit" ? (
+                    <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-slate-100">
+                      <span className="text-[11px] text-slate-500">
+                        OTP will be sent to <strong className="text-slate-700">{currentUser.email}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleSendAdminProfileOtp}
+                        disabled={adminProfileSaving}
+                        className="px-5 py-2.5 rounded-xl bg-[#FF5800] hover:bg-[#E04D00] disabled:opacity-60 text-white text-xs sm:text-sm font-bold shadow-lg shadow-[#FF5800]/20 transition-all active:scale-95"
+                      >
+                        {adminProfileSaving ? "Sending OTP..." : "Send Verification OTP to Save"}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl border border-[#FFAC80] bg-[#FFF4EE]/70 p-4 space-y-3">
+                      <div>
+                        <label className="block text-xs font-bold text-[#B83D00] mb-1">
+                          Enter 6-Digit OTP Sent to {currentUser.email}
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          maxLength={6}
+                          value={adminProfileOtpCode}
+                          onChange={(e) => setAdminProfileOtpCode(e.target.value)}
+                          placeholder="Enter 6-digit OTP"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[#FFAC80] bg-white text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="submit"
+                          disabled={adminProfileSaving || !adminProfileOtpCode.trim()}
+                          className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold transition-colors"
+                        >
+                          {adminProfileSaving ? "Verifying & Saving..." : "Verify OTP & Save Profile"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSendAdminProfileOtp}
+                          disabled={adminProfileSaving}
+                          className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors"
+                        >
+                          Resend OTP
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAdminProfileOtpStep("edit");
+                            setAdminProfileOtpCode("");
+                          }}
+                          className="px-3 py-2 text-xs font-semibold text-slate-500 hover:text-slate-700"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </form>
+
+                <ChangePasswordCard
+                  expectedUserId={currentUser.id}
+                  preferredRole="admin"
+                />
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* ── Action Selection Modal (Deduction vs Increment) ────────────────── */}
         {actionSelectionEmp && (

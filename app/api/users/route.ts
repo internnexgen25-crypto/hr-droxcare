@@ -318,6 +318,13 @@ export async function PATCH(req: NextRequest) {
       if (exEmployeeReason !== undefined) {
         updates.exEmployeeReason = String(exEmployeeReason).trim();
       }
+    } else if (existingUser.isExEmployee) {
+      if (exEmployeeAt !== undefined && String(exEmployeeAt).trim()) {
+        updates.exEmployeeAt = String(exEmployeeAt).trim();
+      }
+      if (exEmployeeReason !== undefined) {
+        updates.exEmployeeReason = String(exEmployeeReason).trim();
+      }
     }
     if (photoUrl !== undefined) {
       const normalizedPhoto = String(photoUrl ?? "").trim();

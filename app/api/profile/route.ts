@@ -8,8 +8,9 @@ import {
   updateDoc,
 } from "@/lib/localdb";
 import { requireAuth } from "@/lib/authServer";
-import { sendProfileUpdateOtpEmail } from "@/lib/emailService";
+import { sendPasswordChangedNoticeEmail, sendProfileUpdateOtpEmail } from "@/lib/emailService";
 import { recordAuditLog } from "@/lib/auditLogger";
+import { validatePasswordChange } from "@/lib/password";
 import type { User } from "@/lib/types";
 
 interface ProfileChangeTokenDoc {
@@ -32,16 +33,20 @@ export async function POST(req: NextRequest) {
     const body = (await req.json()) as {
       action?: string;
       expectedUserId?: string;
+      preferredRole?: "admin" | "employee";
       code?: string;
       name?: string;
       phone?: string;
       photoUrl?: string;
       email?: string;
+      currentPassword?: string;
+      newPassword?: string;
+      confirmPassword?: string;
     };
 
-    // Always prefer the employee session cookie first so an active admin tab session
-    // in the same browser never shadows the logged-in employee's registered email.
-    let auth = await requireAuth(req, "employee");
+    // Match the caller's portal role cookie first so simultaneous admin & employee sessions never collide.
+    const rolePref = body.preferredRole === "admin" ? "admin" : "employee";
+    let auth = await requireAuth(req, rolePref);
     if (auth.error) {
       auth = await requireAuth(req);
     }
@@ -209,6 +214,50 @@ export async function POST(req: NextRequest) {
           success: true,
           message: "Profile details verified and updated successfully.",
           user: safeUser,
+        },
+        { status: 200 }
+      );
+    }
+
+    if (body.action === "change_password") {
+      const dbUser = await getDoc<User>("users", auth.user.id);
+      if (!dbUser) {
+        return NextResponse.json({ error: "User not found." }, { status: 404 });
+      }
+
+      const check = validatePasswordChange({
+        currentPassword: body.currentPassword,
+        newPassword: body.newPassword,
+        confirmPassword: body.confirmPassword,
+        storedPassword: dbUser.password ?? "",
+      });
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error }, { status: check.status });
+      }
+
+      await updateDoc("users", auth.user.id, { password: check.hashedPassword });
+      await recordAuditLog({
+        editorId: auth.user.id,
+        editorName: dbUser.name || auth.user.name || "User",
+        employeeCode: dbUser.employeeCode || dbUser.empCode || "—",
+        employeeName: dbUser.name || auth.user.name || "User",
+        date: new Date().toISOString().split("T")[0],
+        field: "Account Password",
+        fromState: "verified current password",
+        toState: "updated in Profile Settings",
+        changeType: "summary",
+      });
+
+      const notice = await sendPasswordChangedNoticeEmail(
+        currentEmail,
+        dbUser.name || auth.user.name || "User"
+      ).catch(() => ({ success: false }));
+
+      return NextResponse.json(
+        {
+          success: true,
+          emailSent: notice.success,
+          message: "Your password has been updated successfully.",
         },
         { status: 200 }
       );
