@@ -78,6 +78,7 @@ export async function syncScheduledResignations(options?: {
               employeeName: targetUser.name || reqDoc.userName || "Employee",
               employeeEmail: targetUser.email,
               stage: "auto_ex_employee",
+              subject: reqDoc.subject,
               reason: reqDoc.reason,
               lastWorkingDate: reqDoc.lastWorkingDate,
               exEmployeeEffectiveDate: effectiveDate,

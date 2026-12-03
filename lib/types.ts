@@ -170,6 +170,7 @@ export interface ResignationRequest {
   employeeCode?: string;
   designation?: string;
   department?: string;
+  subject?: string;
   reason: string;
   details?: string;
   requestedLastWorkingDate?: string;
@@ -177,6 +178,8 @@ export interface ResignationRequest {
   submittedOn: string;
   createdAt: string;
   updatedAt: string;
+  adminEmailSent?: boolean;
+  employeeCopySent?: boolean;
   discussionNote?: string;
   discussionCallAt?: string;
   adminNote?: string;

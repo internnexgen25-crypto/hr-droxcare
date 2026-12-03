@@ -168,6 +168,7 @@ export default function EmployeePage() {
   const [myResignations, setMyResignations] = useState<ResignationRequest[]>([]);
   const [loadingResignations, setLoadingResignations] = useState(false);
   const [resignationForm, setResignationForm] = useState({
+    subject: "",
     reason: "",
     requestedLastWorkingDate: "",
     details: "",
@@ -1136,6 +1137,10 @@ export default function EmployeePage() {
 
   async function handleSendResignationOtp() {
     if (!currentUser) return;
+    if (!resignationForm.subject.trim()) {
+      setResignationMsg({ type: "error", text: "Please enter a Subject for your resignation email." });
+      return;
+    }
     if (!resignationForm.reason.trim()) {
       setResignationMsg({ type: "error", text: "Please specify your reason for resignation." });
       return;
@@ -1156,6 +1161,7 @@ export default function EmployeePage() {
         body: JSON.stringify({
           action: "send_submit_otp",
           expectedUserId: currentUser.id,
+          subject: resignationForm.subject.trim(),
           reason: resignationForm.reason.trim(),
           confirmText: resignationConfirmText.trim(),
         }),
@@ -1191,6 +1197,10 @@ export default function EmployeePage() {
       await handleSendResignationOtp();
       return;
     }
+    if (!resignationForm.subject.trim()) {
+      setResignationMsg({ type: "error", text: "Please enter a Subject for your resignation email." });
+      return;
+    }
     if (!resignationForm.reason.trim()) {
       setResignationMsg({ type: "error", text: "Please specify your reason for resignation." });
       return;
@@ -1212,6 +1222,7 @@ export default function EmployeePage() {
         body: JSON.stringify({
           action: "submit",
           expectedUserId: currentUser.id,
+          subject: resignationForm.subject.trim(),
           reason: resignationForm.reason.trim(),
           requestedLastWorkingDate: resignationForm.requestedLastWorkingDate || undefined,
           details: resignationForm.details.trim(),
@@ -1229,16 +1240,19 @@ export default function EmployeePage() {
         setResignationMsg({ type: "error", text: data.error || "Failed to submit resignation." });
         return;
       }
-      setResignationForm({ reason: "", requestedLastWorkingDate: "", details: "" });
+      setResignationForm({ subject: "", reason: "", requestedLastWorkingDate: "", details: "" });
       setResignationConfirmText("");
       setResignationOtpCode("");
       setResignationOtpStep("form");
-      const emailInfo = data.adminEmailSent
-        ? "HR Admin notified and confirmation email sent."
-        : "Saved in portal (check SMTP settings if notification email did not send).";
+      const emailInfo =
+        data.adminEmailSent && data.employeeEmailSent
+          ? "Formal resignation sent successfully to HR Admin, and a copy has been sent to your email."
+          : data.adminEmailSent
+          ? "Sent successfully to HR Admin."
+          : "Saved in portal (check SMTP settings if email did not deliver).";
       setResignationMsg({
         type: "success",
-        text: `${data.message || "Resignation submitted."} ${emailInfo}`,
+        text: `${data.message || "Resignation sent successfully."} ${emailInfo}`,
       });
       await fetchResignations();
     } catch {
@@ -3560,6 +3574,23 @@ export default function EmployeePage() {
                       <>
                         <div>
                           <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                            Email Subject <span className="text-rose-500">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            disabled={resignationOtpStep === "verify"}
+                            value={resignationForm.subject}
+                            onChange={(e) =>
+                              setResignationForm((p) => ({ ...p, subject: e.target.value }))
+                            }
+                            placeholder={`Formal Resignation — ${currentUser.name}`}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1.5">
                             Primary Reason <span className="text-rose-500">*</span>
                           </label>
                           <select
@@ -3630,18 +3661,45 @@ export default function EmployeePage() {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                            Resignation Note / Handover Details
-                          </label>
+                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                            <label className="block text-xs font-bold text-slate-700">
+                              Formal Resignation Letter / Message
+                            </label>
+                            {resignationOtpStep === "form" && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const roleText = currentUser.designation
+                                    ? ` as ${currentUser.designation}`
+                                    : "";
+                                  const lastDayText = resignationForm.requestedLastWorkingDate
+                                    ? `, with my preferred last working day being ${resignationForm.requestedLastWorkingDate}`
+                                    : "";
+                                  setResignationForm((p) => ({
+                                    ...p,
+                                    subject: p.subject.trim() || `Formal Resignation — ${currentUser.name}`,
+                                    details:
+                                      `Dear HR & Management Team,\n\n` +
+                                      `Please accept this letter as formal notification of my resignation from my position${roleText} at Droxcare${lastDayText}.\n\n` +
+                                      `I am truly grateful for the guidance, opportunities, and support extended to me during my time here. I will ensure a complete and smooth handover of all my ongoing responsibilities.\n\n` +
+                                      `Thank you and best regards,\n${currentUser.name}`,
+                                  }));
+                                }}
+                                className="text-[11px] font-semibold text-[#FF5800] hover:text-[#B83D00] underline"
+                              >
+                                Fill Formal Letter Template
+                              </button>
+                            )}
+                          </div>
                           <textarea
-                            rows={3}
+                            rows={5}
                             disabled={resignationOtpStep === "verify"}
                             value={resignationForm.details}
                             onChange={(e) =>
                               setResignationForm((p) => ({ ...p, details: e.target.value }))
                             }
-                            placeholder="Share any handover notes or additional message for HR..."
-                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm resize-none disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                            placeholder="Write your formal resignation letter and handover details..."
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm resize-y disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-rose-500"
                           />
                         </div>
 
@@ -3666,6 +3724,7 @@ export default function EmployeePage() {
                             onClick={handleSendResignationOtp}
                             disabled={
                               submittingResignation ||
+                              !resignationForm.subject.trim() ||
                               !resignationForm.reason.trim() ||
                               resignationConfirmText.trim().toUpperCase() !== "RESIGN"
                             }
@@ -3758,13 +3817,23 @@ export default function EmployeePage() {
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
-                              <div className="text-sm font-bold text-[#121214]">{req.reason}</div>
-                              <div className="text-[11px] text-slate-400">
+                              <div className="text-sm font-bold text-[#121214]">
+                                {req.subject || req.reason}
+                              </div>
+                              <div className="text-xs font-semibold text-rose-700 mt-0.5">
+                                Reason: {req.reason}
+                              </div>
+                              <div className="text-[11px] text-slate-400 mt-0.5">
                                 Submitted on {formatResignationDateDisplay(req.submittedOn)}
                                 {req.requestedLastWorkingDate
                                   ? ` • Preferred Last Day: ${formatResignationDateDisplay(req.requestedLastWorkingDate)}`
                                   : ""}
                               </div>
+                              {req.adminEmailSent !== undefined && (
+                                <div className="text-[11px] text-emerald-700 font-semibold mt-0.5">
+                                  ✓ Sent Successfully to HR Admin{req.employeeCopySent ? " • Copy sent to your email" : ""}
+                                </div>
+                              )}
                             </div>
                             <span
                               className={`px-2.5 py-1 rounded-full text-[11px] font-bold uppercase ${
@@ -3782,6 +3851,12 @@ export default function EmployeePage() {
                               {req.status === "discussion" ? "Discussion / Call" : req.status}
                             </span>
                           </div>
+
+                          {req.details && (
+                            <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs text-slate-700 whitespace-pre-line">
+                              {req.details}
+                            </div>
+                          )}
 
                           {req.adminNote && (
                             <div className="rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-700">

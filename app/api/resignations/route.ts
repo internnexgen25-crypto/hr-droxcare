@@ -77,6 +77,7 @@ export async function POST(req: NextRequest) {
       action?: "send_submit_otp" | "submit" | "withdraw";
       expectedUserId?: string;
       resignationId?: string;
+      subject?: string;
       reason?: string;
       details?: string;
       requestedLastWorkingDate?: string;
@@ -164,6 +165,7 @@ export async function POST(req: NextRequest) {
           employeeName: auth.user.name,
           employeeEmail: auth.user.email,
           stage: "withdrawn",
+          subject: existing.subject,
           reason: existing.reason,
           actorName: auth.user.name,
         });
@@ -284,6 +286,36 @@ export async function POST(req: NextRequest) {
 
     const details = String(body.details ?? "").trim();
     const requestedLastWorkingDate = String(body.requestedLastWorkingDate ?? "").trim();
+    const subjectLine =
+      String(body.subject ?? "").trim() || `Formal Resignation — ${auth.user.name}`;
+
+    const [adminEmailRes, empEmailRes] = await Promise.all([
+      sendResignationAdminRequestEmail({
+        employeeName: auth.user.name,
+        employeeEmail: auth.user.email,
+        employeeCode: auth.user.employeeCode || auth.user.empCode || "—",
+        designation: auth.user.designation,
+        department: auth.user.department,
+        subject: subjectLine,
+        reason,
+        details,
+        requestedLastWorkingDate: requestedLastWorkingDate || undefined,
+        submittedOn: todayIst,
+        portalUrl: resolvePortalBaseUrl(req),
+      }),
+      auth.user.email
+        ? sendResignationStatusEmail({
+            employeeName: auth.user.name,
+            employeeEmail: auth.user.email,
+            stage: "submitted",
+            subject: subjectLine,
+            reason,
+            details,
+            submittedOn: todayIst,
+            requestedLastWorkingDate: requestedLastWorkingDate || undefined,
+          })
+        : Promise.resolve({ success: false, error: "Employee email missing" }),
+    ]);
 
     const payload: Omit<ResignationRequest, "id"> = {
       userId: auth.user.id,
@@ -292,6 +324,7 @@ export async function POST(req: NextRequest) {
       employeeCode: auth.user.employeeCode || auth.user.empCode || "—",
       designation: auth.user.designation || "",
       department: auth.user.department || "",
+      subject: subjectLine,
       reason,
       details,
       requestedLastWorkingDate: requestedLastWorkingDate || undefined,
@@ -299,10 +332,12 @@ export async function POST(req: NextRequest) {
       submittedOn: todayIst,
       createdAt: nowIso,
       updatedAt: nowIso,
+      adminEmailSent: adminEmailRes.success,
+      employeeCopySent: empEmailRes.success,
       history: [
         {
           status: "pending",
-          note: details || reason,
+          note: `${subjectLine}${adminEmailRes.success ? " • Sent Successfully to HR Admin" : ""}`,
           actorName: auth.user.name,
           at: nowIso,
         },
@@ -319,39 +354,16 @@ export async function POST(req: NextRequest) {
       date: todayIst,
       field: "Resignation Request",
       fromState: "none",
-      toState: `pending (${reason}) [OTP Verified]`,
+      toState: `pending (${subjectLine} • ${reason}) [OTP Verified]`,
       changeType: "summary",
     });
-
-    const [adminEmailRes, empEmailRes] = await Promise.all([
-      sendResignationAdminRequestEmail({
-        employeeName: auth.user.name,
-        employeeEmail: auth.user.email,
-        employeeCode: auth.user.employeeCode || auth.user.empCode || "—",
-        designation: auth.user.designation,
-        department: auth.user.department,
-        reason,
-        details,
-        requestedLastWorkingDate: requestedLastWorkingDate || undefined,
-        submittedOn: todayIst,
-        portalUrl: resolvePortalBaseUrl(req),
-      }),
-      auth.user.email
-        ? sendResignationStatusEmail({
-            employeeName: auth.user.name,
-            employeeEmail: auth.user.email,
-            stage: "submitted",
-            reason,
-          })
-        : Promise.resolve({ success: false, error: "Employee email missing" }),
-    ]);
 
     return NextResponse.json(
       {
         resignation: { id: newId, ...payload },
         adminEmailSent: adminEmailRes.success,
         employeeEmailSent: empEmailRes.success,
-        message: "OTP verified and resignation submitted successfully.",
+        message: "OTP verified and resignation sent successfully.",
       },
       { status: 201 }
     );
@@ -577,6 +589,7 @@ export async function PATCH(req: NextRequest) {
         employeeName: empName,
         employeeEmail: empEmail,
         stage: action,
+        subject: existing.subject,
         reason: existing.reason,
         discussionCallAt: updates.discussionCallAt as string | undefined,
         discussionNote: updates.discussionNote as string | undefined,

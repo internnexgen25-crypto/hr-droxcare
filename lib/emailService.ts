@@ -1098,6 +1098,7 @@ export interface ResignationAdminEmailParams {
   employeeCode?: string;
   designation?: string;
   department?: string;
+  subject?: string;
   reason: string;
   details?: string;
   requestedLastWorkingDate?: string;
@@ -1105,13 +1106,42 @@ export interface ResignationAdminEmailParams {
   portalUrl?: string;
 }
 
+function formatResignationLetterHtml(params: {
+  employeeName: string;
+  designation?: string;
+  department?: string;
+  reason: string;
+  details?: string;
+  requestedLastWorkingDate?: string;
+}): string {
+  const customBody = (params.details || "").trim();
+  if (customBody) {
+    return escapeEmailHtml(customBody).replace(/\r?\n/g, "<br/>");
+  }
+  const roleDesc = [params.designation, params.department].filter(Boolean).join(", ");
+  const lastDayClause = params.requestedLastWorkingDate
+    ? `, with my requested last working date being <strong>${escapeEmailHtml(params.requestedLastWorkingDate)}</strong>`
+    : "";
+  return (
+    `Dear HR &amp; Management Team,<br/><br/>` +
+    `Please accept this letter as formal notification of my resignation from my position${roleDesc ? ` as <strong>${escapeEmailHtml(roleDesc)}</strong>` : ""} at Droxcare` +
+    `${lastDayClause}.<br/><br/>` +
+    `<strong>Reason:</strong> ${escapeEmailHtml(params.reason)}<br/><br/>` +
+    `Thank you for the opportunities and support provided during my tenure. I am committed to ensuring a smooth and thorough handover of all responsibilities.<br/><br/>` +
+    `Sincerely,<br/><strong>${escapeEmailHtml(params.employeeName)}</strong>`
+  );
+}
+
 /**
- * Notify HR Admins when an employee submits a resignation request from the Employee Portal.
+ * Notify HR Admins with a formal, professional resignation email when an employee submits from the Portal.
  */
 export async function sendResignationAdminRequestEmail(
   params: ResignationAdminEmailParams
 ): Promise<{ success: boolean; error?: string }> {
   const recipient = resolveAdminRecipients();
+  const resignationSubject =
+    (params.subject || "").trim() || `Formal Resignation — ${params.employeeName}`;
+  const safeSubject = escapeEmailHtml(resignationSubject);
   const safeName = escapeEmailHtml(params.employeeName);
   const safeEmail = escapeEmailHtml(params.employeeEmail);
   const safeCode = escapeEmailHtml(params.employeeCode || "—");
@@ -1119,74 +1149,82 @@ export async function sendResignationAdminRequestEmail(
     [params.designation, params.department].filter(Boolean).join(" • ") || "Employee"
   );
   const safeReason = escapeEmailHtml(params.reason);
-  const safeDetails = escapeEmailHtml(params.details?.trim() || "—");
-  const safeLastDay = escapeEmailHtml(params.requestedLastWorkingDate || "Standard notice / Admin review");
+  const safeLastDay = escapeEmailHtml(
+    params.requestedLastWorkingDate || "Standard notice / Admin review"
+  );
   const safeSubmitted = escapeEmailHtml(params.submittedOn);
+  const letterHtml = formatResignationLetterHtml(params);
   const baseUrl =
     params.portalUrl ||
     process.env.NEXT_PUBLIC_BASE_URL ||
-    "https://hr-droxcare.vercel.app";
+    "https://hrdroxcare.vercel.app";
 
   const html = buildBrandedEmailShell({
-    headerSubtitle: "Resignation Alert • Admin Review Needed",
-    badgeText: "NEW RESIGNATION",
+    headerSubtitle: "Formal Resignation Submission • Admin Review",
+    badgeText: "RESIGNATION NOTICE",
     badgeBg: "#E11D48",
     accentBorderColor: "#E11D48",
     bodyHtml: `
       <tr>
         <td style="padding:28px;">
-          <h2 style="margin:0 0 8px 0;font-size:20px;color:#121214;">Employee Resignation Request</h2>
-          <p style="margin:0 0 18px 0;font-size:14px;line-height:1.6;color:#4B5563;">
-            <strong>${safeName}</strong> has submitted a resignation request from the Employee Portal. You can schedule a discussion/call, approve (scheduling automatic Ex-Employee transition), or reject the request from the Admin Portal.
-          </p>
-          <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#FFF8F5;border:1px solid #FED7AA;border-radius:14px;margin-bottom:20px;">
-            <tr><td style="padding:18px 20px;">
+          <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.9px;color:#9F1239;margin-bottom:4px;">Subject</div>
+          <h2 style="margin:0 0 16px 0;font-size:20px;color:#121214;line-height:1.3;">${safeSubject}</h2>
+
+          <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#FFF8F5;border:1px solid #FED7AA;border-radius:14px;margin-bottom:18px;">
+            <tr><td style="padding:16px 18px;">
               <table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;color:#374151;">
                 <tr>
-                  <td style="padding:5px 0;color:#6B7280;width:165px;">Employee</td>
-                  <td style="padding:5px 0;font-weight:700;color:#121214;">${safeName} (${safeCode})</td>
+                  <td style="padding:4px 0;color:#6B7280;width:165px;">Employee</td>
+                  <td style="padding:4px 0;font-weight:700;color:#121214;">${safeName} (${safeCode})</td>
                 </tr>
                 <tr>
-                  <td style="padding:5px 0;color:#6B7280;">Role &amp; Email</td>
-                  <td style="padding:5px 0;">${safeRole} • ${safeEmail}</td>
+                  <td style="padding:4px 0;color:#6B7280;">Role &amp; Email</td>
+                  <td style="padding:4px 0;">${safeRole} &bull; ${safeEmail}</td>
                 </tr>
                 <tr>
-                  <td style="padding:5px 0;color:#6B7280;">Submitted On</td>
-                  <td style="padding:5px 0;font-weight:600;">${safeSubmitted}</td>
+                  <td style="padding:4px 0;color:#6B7280;">Submitted On</td>
+                  <td style="padding:4px 0;font-weight:600;">${safeSubmitted}</td>
                 </tr>
                 <tr>
-                  <td style="padding:5px 0;color:#6B7280;">Requested Last Day</td>
-                  <td style="padding:5px 0;font-weight:600;">${safeLastDay}</td>
+                  <td style="padding:4px 0;color:#6B7280;">Requested Last Day</td>
+                  <td style="padding:4px 0;font-weight:600;">${safeLastDay}</td>
                 </tr>
                 <tr>
-                  <td style="padding:5px 0;color:#6B7280;">Primary Reason</td>
-                  <td style="padding:5px 0;font-weight:700;color:#9F1239;">${safeReason}</td>
-                </tr>
-                <tr>
-                  <td style="padding:5px 0;color:#6B7280;vertical-align:top;">Employee Note</td>
-                  <td style="padding:5px 0;">${safeDetails}</td>
+                  <td style="padding:4px 0;color:#6B7280;">Primary Reason</td>
+                  <td style="padding:4px 0;font-weight:700;color:#9F1239;">${safeReason}</td>
                 </tr>
               </table>
             </td></tr>
           </table>
+
+          <div style="background-color:#FFFFFF;border:1px solid #E5E7EB;border-left:4px solid #121214;border-radius:12px;padding:18px 20px;margin-bottom:22px;">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.8px;color:#6B7280;margin-bottom:8px;">Formal Resignation Letter</div>
+            <div style="font-size:14px;line-height:1.7;color:#1F2937;">${letterHtml}</div>
+          </div>
+
           <table cellpadding="0" cellspacing="0">
             <tr>
               <td style="background-color:#FF5800;border-radius:10px;">
                 <a href="${escapeEmailHtml(baseUrl)}/admin" style="display:inline-block;padding:12px 22px;color:#FFFFFF;font-size:13px;font-weight:700;text-decoration:none;">
-                  Open Admin Resignations →
+                  Review in Admin Portal →
                 </a>
               </td>
             </tr>
           </table>
         </td>
       </tr>`,
-    footerSubnote: "Review in HRIS Portal → Resignations to schedule a discussion, approve, or reject.",
+    footerSubnote: "Review in HRIS Portal → Resignations to schedule a discussion/call, approve, or decline.",
   });
+
+  const letterPlain =
+    (params.details || "").trim() ||
+    `Dear HR & Management Team,\n\nPlease accept this as formal notification of my resignation (${params.reason}).`;
 
   return deliverBrandedMail({
     to: recipient,
-    subject: `HRIS Portal — Resignation Request: ${params.employeeName}`,
-    text: `Resignation Request Received\n\nEmployee: ${params.employeeName} (${params.employeeCode || "—"})\nEmail: ${params.employeeEmail}\nReason: ${params.reason}\nRequested Last Day: ${params.requestedLastWorkingDate || "Standard review"}\nNote: ${params.details || "—"}\n\nOpen ${baseUrl}/admin to schedule a discussion/call, approve, or reject.`,
+    replyTo: !isPlaceholderEmail(params.employeeEmail) ? params.employeeEmail : undefined,
+    subject: `HRIS Portal — ${resignationSubject} (${params.employeeName})`,
+    text: `Subject: ${resignationSubject}\nFrom: ${params.employeeName} (${params.employeeCode || "—"}) <${params.employeeEmail}>\nSubmitted On: ${params.submittedOn}\nRequested Last Day: ${params.requestedLastWorkingDate || "Standard review"}\nReason: ${params.reason}\n\n${letterPlain}\n\nReview in Admin Portal: ${baseUrl}/admin`,
     html,
     logLabel: "Resignation admin alert",
   });
@@ -1196,7 +1234,11 @@ export interface ResignationEmployeeStatusEmailParams {
   employeeName: string;
   employeeEmail: string;
   stage: "submitted" | "discussion" | "approved" | "rejected" | "withdrawn" | "auto_ex_employee";
+  subject?: string;
   reason: string;
+  details?: string;
+  submittedOn?: string;
+  requestedLastWorkingDate?: string;
   discussionCallAt?: string;
   discussionNote?: string;
   adminNote?: string;
@@ -1206,12 +1248,15 @@ export interface ResignationEmployeeStatusEmailParams {
 }
 
 /**
- * Send status update emails to the employee for every resignation milestone.
+ * Send formal status update & confirmation copy emails to the employee for every resignation milestone.
  */
 export async function sendResignationStatusEmail(
   params: ResignationEmployeeStatusEmailParams
 ): Promise<{ success: boolean; error?: string }> {
   const safeName = escapeEmailHtml(params.employeeName);
+  const resignationSubject =
+    (params.subject || "").trim() || `Formal Resignation — ${params.employeeName}`;
+  const safeResSubject = escapeEmailHtml(resignationSubject);
   const safeReason = escapeEmailHtml(params.reason);
   const safeActor = escapeEmailHtml(params.actorName || "HR Admin");
   const safeAdminNote = escapeEmailHtml(params.adminNote?.trim() || "");
@@ -1219,54 +1264,76 @@ export async function sendResignationStatusEmail(
   const safeDiscussionNote = escapeEmailHtml(params.discussionNote?.trim() || "");
   const safeLastWorking = escapeEmailHtml(params.lastWorkingDate || "—");
   const safeEffectiveEx = escapeEmailHtml(params.exEmployeeEffectiveDate || "—");
+  const safeSubmittedOn = escapeEmailHtml(params.submittedOn || "Today");
+  const safeRequestedLastDay = escapeEmailHtml(
+    params.requestedLastWorkingDate || "Standard notice / Admin review"
+  );
 
   let headerSubtitle = "Resignation Update";
   let badgeText = "UPDATE";
   let badgeBg = "#FF5800";
   let accentBorderColor = "#FF5800";
   let headline = "Resignation Status Updated";
-  let intro = `Hello <strong>${safeName}</strong>, there is an update on your resignation request.`;
+  let intro = `Dear <strong>${safeName}</strong>, there is a formal update on your resignation submission.`;
   let detailsHtml = "";
+  let extraBlockHtml = "";
   let subject = `HRIS Portal — Resignation Status Update`;
   let textSummary = "";
 
   if (params.stage === "submitted") {
-    headerSubtitle = "Resignation Confirmation";
-    badgeText = "SUBMITTED";
-    badgeBg = "#F59E0B";
-    accentBorderColor = "#F59E0B";
-    headline = "Resignation Request Submitted";
-    intro = `Hello <strong>${safeName}</strong>, your resignation request has been submitted and forwarded to HR Admin for review.`;
-    subject = `HRIS Portal — Resignation Request Submitted`;
-    textSummary = `Your resignation request (${params.reason}) has been submitted for admin review. You will receive email updates on every step.`;
+    headerSubtitle = "Resignation Copy • Delivery Confirmation";
+    badgeText = "SENT SUCCESSFULLY";
+    badgeBg = "#10B981";
+    accentBorderColor = "#10B981";
+    headline = "Resignation Sent Successfully (Your Copy)";
+    intro = `Dear <strong>${safeName}</strong>, your formal resignation has been <strong>sent successfully</strong> to HR Admin &amp; Management and recorded on the HRIS Portal. Please retain this email as a copy for your records.`;
+    subject = `HRIS Portal — Resignation Copy (Sent Successfully): ${resignationSubject}`;
+    textSummary = `Your resignation (${resignationSubject}) has been sent successfully to HR Admin and recorded in the HRIS Portal.\nStatus: Sent Successfully (Pending HR Review)\nReason: ${params.reason}`;
     detailsHtml = `
-      <tr><td style="padding:5px 0;color:#6B7280;width:170px;">Status</td><td style="padding:5px 0;font-weight:700;color:#B45309;">Pending Admin Review</td></tr>
-      <tr><td style="padding:5px 0;color:#6B7280;">Reason</td><td style="padding:5px 0;font-weight:600;">${safeReason}</td></tr>`;
+      <tr><td style="padding:5px 0;color:#6B7280;width:185px;">Delivery Status</td><td style="padding:5px 0;font-weight:700;color:#047857;">✓ Sent Successfully to HR Admin</td></tr>
+      <tr><td style="padding:5px 0;color:#6B7280;">Request Status</td><td style="padding:5px 0;font-weight:700;color:#B45309;">Pending Admin Review</td></tr>
+      <tr><td style="padding:5px 0;color:#6B7280;">Subject</td><td style="padding:5px 0;font-weight:700;color:#121214;">${safeResSubject}</td></tr>
+      <tr><td style="padding:5px 0;color:#6B7280;">Primary Reason</td><td style="padding:5px 0;font-weight:600;">${safeReason}</td></tr>
+      <tr><td style="padding:5px 0;color:#6B7280;">Submitted On</td><td style="padding:5px 0;">${safeSubmittedOn}</td></tr>
+      <tr><td style="padding:5px 0;color:#6B7280;">Requested Last Day</td><td style="padding:5px 0;">${safeRequestedLastDay}</td></tr>`;
+    const copyLetterHtml = formatResignationLetterHtml({
+      employeeName: params.employeeName,
+      reason: params.reason,
+      details: params.details,
+      requestedLastWorkingDate: params.requestedLastWorkingDate,
+    });
+    extraBlockHtml = `
+      <div style="background-color:#FFFFFF;border:1px solid #E5E7EB;border-left:4px solid #121214;border-radius:12px;padding:16px 18px;margin-bottom:18px;">
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.8px;color:#6B7280;margin-bottom:8px;">Copy of Your Resignation Letter</div>
+        <div style="font-size:13px;line-height:1.65;color:#1F2937;">${copyLetterHtml}</div>
+      </div>`;
   } else if (params.stage === "discussion") {
     headerSubtitle = "HR Retention & Exit Discussion";
     badgeText = "DISCUSSION / CALL";
     badgeBg = "#2563EB";
     accentBorderColor = "#2563EB";
     headline = "Discussion / Call Scheduled Regarding Your Resignation";
-    intro = `Hello <strong>${safeName}</strong>, ${safeActor} has requested a discussion / call regarding your resignation request.`;
-    subject = `HRIS Portal — Resignation Discussion / Call Update`;
-    textSummary = `${params.actorName || "HR Admin"} marked your resignation for Discussion/Call.${params.discussionCallAt ? ` Scheduled: ${params.discussionCallAt}.` : ""}${params.discussionNote ? ` Notes: ${params.discussionNote}` : ""}`;
+    intro = `Dear <strong>${safeName}</strong>, ${safeActor} has reviewed your resignation (<em>${safeResSubject}</em>) and requested a discussion / call.`;
+    subject = `HRIS Portal — Resignation Discussion / Call Update: ${resignationSubject}`;
+    textSummary = `${params.actorName || "HR Admin"} scheduled a Discussion/Call for "${resignationSubject}".${params.discussionCallAt ? ` Scheduled: ${params.discussionCallAt}.` : ""}${params.discussionNote ? ` Notes: ${params.discussionNote}` : ""}`;
     detailsHtml = `
       <tr><td style="padding:5px 0;color:#6B7280;width:170px;">Current Status</td><td style="padding:5px 0;font-weight:700;color:#1D4ED8;">Discussion / Call Scheduled</td></tr>
+      <tr><td style="padding:5px 0;color:#6B7280;">Subject</td><td style="padding:5px 0;font-weight:600;">${safeResSubject}</td></tr>
       ${safeCallAt ? `<tr><td style="padding:5px 0;color:#6B7280;">Call / Meeting Time</td><td style="padding:5px 0;font-weight:700;color:#121214;">${safeCallAt}</td></tr>` : ""}
-      ${safeDiscussionNote ? `<tr><td style="padding:5px 0;color:#6B7280;vertical-align:top;">Admin Message</td><td style="padding:5px 0;color:#111827;">${safeDiscussionNote}</td></tr>` : ""}
-      <tr><td style="padding:5px 0;color:#6B7280;">Reason Submitted</td><td style="padding:5px 0;">${safeReason}</td></tr>`;
+      ${safeDiscussionNote ? `<tr><td style="padding:5px 0;color:#6B7280;vertical-align:top;">Message from HR</td><td style="padding:5px 0;color:#111827;">${safeDiscussionNote}</td></tr>` : ""}
+      <tr><td style="padding:5px 0;color:#6B7280;">Primary Reason</td><td style="padding:5px 0;">${safeReason}</td></tr>`;
   } else if (params.stage === "approved") {
     headerSubtitle = "Offboarding Schedule Confirmed";
     badgeText = "APPROVED";
     badgeBg = "#10B981";
     accentBorderColor = "#10B981";
     headline = "Resignation Approved";
-    intro = `Hello <strong>${safeName}</strong>, your resignation request has been <strong>approved</strong> by ${safeActor}. Your account remains active through your notice timeline and will move to Ex-Employees automatically after that date.`;
+    intro = `Dear <strong>${safeName}</strong>, your resignation request (<em>${safeResSubject}</em>) has been formally <strong>approved</strong> by ${safeActor}. Your account remains active through your notice timeline and will automatically transition to Ex-Employees on the date below.`;
     subject = `HRIS Portal — Resignation Approved (Last Day: ${params.lastWorkingDate || "Confirmed"})`;
-    textSummary = `Your resignation was approved by ${params.actorName || "HR Admin"}. Last Working Date: ${params.lastWorkingDate || "—"}. Automatic move to Ex-Employees: ${params.exEmployeeEffectiveDate || "—"}.${params.adminNote ? ` Remarks: ${params.adminNote}` : ""}`;
+    textSummary = `Your resignation (${resignationSubject}) was approved by ${params.actorName || "HR Admin"}. Last Working Date: ${params.lastWorkingDate || "—"}. Automatic move to Ex-Employees: ${params.exEmployeeEffectiveDate || "—"}.${params.adminNote ? ` Remarks: ${params.adminNote}` : ""}`;
     detailsHtml = `
       <tr><td style="padding:5px 0;color:#6B7280;width:185px;">Status</td><td style="padding:5px 0;font-weight:700;color:#047857;">Approved</td></tr>
+      <tr><td style="padding:5px 0;color:#6B7280;">Subject</td><td style="padding:5px 0;font-weight:600;">${safeResSubject}</td></tr>
       <tr><td style="padding:5px 0;color:#6B7280;">Last Working Date</td><td style="padding:5px 0;font-weight:700;color:#121214;">${safeLastWorking}</td></tr>
       <tr><td style="padding:5px 0;color:#6B7280;">Auto Ex-Employee Date</td><td style="padding:5px 0;font-weight:700;color:#B45309;">${safeEffectiveEx}</td></tr>
       ${safeAdminNote ? `<tr><td style="padding:5px 0;color:#6B7280;vertical-align:top;">Admin Remarks</td><td style="padding:5px 0;">${safeAdminNote}</td></tr>` : ""}`;
@@ -1276,11 +1343,12 @@ export async function sendResignationStatusEmail(
     badgeBg = "#E11D48";
     accentBorderColor = "#E11D48";
     headline = "Resignation Request Declined";
-    intro = `Hello <strong>${safeName}</strong>, ${safeActor} has declined / closed your resignation request, and your employment remains active.`;
-    subject = `HRIS Portal — Resignation Request Declined`;
-    textSummary = `Your resignation request was declined by ${params.actorName || "HR Admin"}.${params.adminNote ? ` Remarks: ${params.adminNote}` : ""}`;
+    intro = `Dear <strong>${safeName}</strong>, ${safeActor} has declined / closed your resignation request (<em>${safeResSubject}</em>), and your active employment continues.`;
+    subject = `HRIS Portal — Resignation Declined: ${resignationSubject}`;
+    textSummary = `Your resignation request (${resignationSubject}) was declined by ${params.actorName || "HR Admin"}.${params.adminNote ? ` Remarks: ${params.adminNote}` : ""}`;
     detailsHtml = `
       <tr><td style="padding:5px 0;color:#6B7280;width:170px;">Status</td><td style="padding:5px 0;font-weight:700;color:#BE123C;">Rejected (Active Employment Continues)</td></tr>
+      <tr><td style="padding:5px 0;color:#6B7280;">Subject</td><td style="padding:5px 0;font-weight:600;">${safeResSubject}</td></tr>
       ${safeAdminNote ? `<tr><td style="padding:5px 0;color:#6B7280;vertical-align:top;">Admin Remarks</td><td style="padding:5px 0;">${safeAdminNote}</td></tr>` : ""}`;
   } else if (params.stage === "withdrawn") {
     headerSubtitle = "Resignation Withdrawn";
@@ -1288,11 +1356,12 @@ export async function sendResignationStatusEmail(
     badgeBg = "#64748B";
     accentBorderColor = "#64748B";
     headline = "Resignation Request Withdrawn";
-    intro = `Hello <strong>${safeName}</strong>, your resignation request has been withdrawn cleanly and your active employment status continues.`;
-    subject = `HRIS Portal — Resignation Request Withdrawn`;
-    textSummary = `Your resignation request (${params.reason}) has been withdrawn.`;
+    intro = `Dear <strong>${safeName}</strong>, your resignation request (<em>${safeResSubject}</em>) has been withdrawn cleanly and your active employment status continues.`;
+    subject = `HRIS Portal — Resignation Withdrawn: ${resignationSubject}`;
+    textSummary = `Your resignation request (${resignationSubject}) has been withdrawn.`;
     detailsHtml = `
       <tr><td style="padding:5px 0;color:#6B7280;width:170px;">Status</td><td style="padding:5px 0;font-weight:700;color:#475569;">Withdrawn</td></tr>
+      <tr><td style="padding:5px 0;color:#6B7280;">Subject</td><td style="padding:5px 0;font-weight:600;">${safeResSubject}</td></tr>
       <tr><td style="padding:5px 0;color:#6B7280;">Original Reason</td><td style="padding:5px 0;">${safeReason}</td></tr>`;
   } else {
     headerSubtitle = "Offboarding Completed";
@@ -1300,11 +1369,12 @@ export async function sendResignationStatusEmail(
     badgeBg = "#334155";
     accentBorderColor = "#334155";
     headline = "Account Transitioned to Ex-Employees";
-    intro = `Hello <strong>${safeName}</strong>, as scheduled upon approval of your resignation, your offboarding period is now complete and your profile has been moved to <strong>Ex-Employees</strong> effective <strong>${safeEffectiveEx}</strong>.`;
+    intro = `Dear <strong>${safeName}</strong>, as scheduled upon approval of your resignation, your offboarding period is now complete and your profile has been moved to <strong>Ex-Employees</strong> effective <strong>${safeEffectiveEx}</strong>.`;
     subject = `HRIS Portal — Offboarding Completed (Effective ${params.exEmployeeEffectiveDate || ""})`;
     textSummary = `Your account has been moved to Ex-Employees effective ${params.exEmployeeEffectiveDate || ""}. Thank you for your contributions at Droxcare.`;
     detailsHtml = `
       <tr><td style="padding:5px 0;color:#6B7280;width:185px;">Status</td><td style="padding:5px 0;font-weight:700;color:#1E293B;">Ex-Employee</td></tr>
+      <tr><td style="padding:5px 0;color:#6B7280;">Subject</td><td style="padding:5px 0;">${safeResSubject}</td></tr>
       <tr><td style="padding:5px 0;color:#6B7280;">Last Working Date</td><td style="padding:5px 0;">${safeLastWorking}</td></tr>
       <tr><td style="padding:5px 0;color:#6B7280;">Effective Ex-Employee</td><td style="padding:5px 0;font-weight:700;">${safeEffectiveEx}</td></tr>`;
   }
@@ -1326,8 +1396,9 @@ export async function sendResignationStatusEmail(
               </table>
             </td></tr>
           </table>
+          ${extraBlockHtml}
           <p style="margin:0;font-size:13px;color:#6B7280;line-height:1.6;">
-            You can view full timeline details anytime in your HRIS Portal under <strong>Resignation</strong>.
+            You can view full status updates and timeline details anytime in your HRIS Portal under <strong>Resignation</strong>.
           </p>
         </td>
       </tr>`,
@@ -1337,7 +1408,7 @@ export async function sendResignationStatusEmail(
   return deliverBrandedMail({
     to: params.employeeEmail,
     subject,
-    text: `Hello ${params.employeeName},\n\n${textSummary}\n\n- HRIS Portal (Droxcare)`,
+    text: `Dear ${params.employeeName},\n\n${textSummary}\n\n- HRIS Portal (Droxcare)`,
     html,
     logLabel: `Resignation (${params.stage})`,
   });

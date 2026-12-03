@@ -6267,12 +6267,20 @@ export default function AdminPage() {
                                 : ""}
                             </div>
 
-                            <div className="text-sm font-semibold text-rose-800">
+                            <div className="text-sm font-bold text-[#121214]">
+                              Subject: {req.subject || `Formal Resignation — ${empName}`}
+                            </div>
+                            <div className="text-xs font-semibold text-rose-800">
                               Reason: {req.reason}
                             </div>
                             {req.details && (
-                              <div className="text-xs text-slate-600 bg-slate-50 rounded-xl px-3 py-2">
+                              <div className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 whitespace-pre-line">
                                 {req.details}
+                              </div>
+                            )}
+                            {req.adminEmailSent && (
+                              <div className="text-[11px] text-emerald-700 font-semibold">
+                                ✓ Formal Email Sent Successfully to Admin{req.employeeCopySent ? " & Copy Delivered to Employee" : ""}
                               </div>
                             )}
 
