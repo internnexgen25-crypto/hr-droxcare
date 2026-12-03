@@ -470,6 +470,54 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected isFirestoreQuotaError to classify quota/transient gRPC codes accurately"
   );
   console.log("[PASS] localdb Firestore quota detection tests");
+
+  // 17. Image CAPTCHA token generation & verification tests
+  const cap = loadTsModule("lib/captchaUtils.ts");
+  const challenge = cap.createCaptchaChallenge();
+  assert(
+    challenge.imageUrl.startsWith("data:image/svg+xml;base64,") && Boolean(challenge.token),
+    "Expected CAPTCHA challenge to return base64 SVG image data URL and signed token"
+  );
+  const svgXml = Buffer.from(
+    challenge.imageUrl.replace("data:image/svg+xml;base64,", ""),
+    "base64"
+  ).toString("utf8");
+  const drawnChars = Array.from(svgXml.matchAll(/letter-spacing="1">([^<]+)</g))
+    .map((m) => m[1])
+    .join("");
+  assert(drawnChars.length === 6, "Expected 6 distorted characters in SVG CAPTCHA image");
+  assert(
+    cap.verifyCaptchaChallenge(challenge.token, drawnChars.toLowerCase()) === true,
+    "Expected case-insensitive CAPTCHA verification to pass"
+  );
+  assert(
+    cap.verifyCaptchaChallenge(challenge.token, "WRONG1") === false,
+    "Expected wrong CAPTCHA text to fail verification"
+  );
+  console.log("[PASS] login SVG CAPTCHA generation & verification tests");
+
+  // 18. Salary Increment / Decrement / Percentage / Fixed Amount tests
+  const sa = loadTsModule("lib/salaryAdjustment.ts");
+  const incPct = sa.computeAdjustedSalaryPackage({
+    currentTotal: 50000,
+    direction: "increment",
+    mode: "percent",
+    value: 10,
+  });
+  assert(incPct.newTotal === 55000 && incPct.delta === 5000, "Expected +10% increment on 50000 => 55000");
+  const decAmt = sa.computeAdjustedSalaryPackage({
+    currentTotal: 50000,
+    direction: "decrement",
+    mode: "amount",
+    value: 4000,
+  });
+  assert(decAmt.newTotal === 46000 && decAmt.delta === -4000, "Expected -4000 decrement on 50000 => 46000");
+  assert(
+    sa.computePercentageOrFixedAmount({ baseAmount: 40000, mode: "percent", value: 5 }) === 2000 &&
+      sa.computePercentageOrFixedAmount({ baseAmount: 40000, mode: "amount", value: 1500 }) === 1500,
+    "Expected deduction/reimbursement helper to support both % and fixed ₹ amount"
+  );
+  console.log("[PASS] salary increment/decrement % and amount calculation tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

@@ -27,6 +27,11 @@ import { getNextAutoPayslipScheduleLabel } from "@/lib/payslipScheduleUtils";
 import { formatHolidayDateDisplay } from "@/lib/holidayScheduleUtils";
 import { hasEmployeeLeftBeforeMonth } from "@/lib/exEmployeeUtils";
 import { computeDefaultResignationTransition, formatResignationDateDisplay, previousDayYmd } from "@/lib/resignationUtils";
+import {
+  computeAdjustedSalaryPackage,
+  computePercentageOrFixedAmount,
+  type AdjustmentMode,
+} from "@/lib/salaryAdjustment";
 
 type Tab = "dashboard" | "employees" | "ex-employees" | "payslip" | "attendance" | "leaves" | "wfh" | "resignations" | "policies" | "logs" | "history" | "add-employee";
 type EditableDayStatus = "present" | "absent" | "leave" | "wfh" | "halfday";
@@ -443,6 +448,7 @@ export default function AdminPage() {
   // Salary Increase Modal
   const [salaryIncreaseEmp, setSalaryIncreaseEmp] = useState<PayslipRecord | null>(null);
   const [salaryIncreasePercent, setSalaryIncreasePercent] = useState<number>(0);
+  const [salaryAdjustMode, setSalaryAdjustMode] = useState<AdjustmentMode>("percent");
   const [isUpdatingSalary, setIsUpdatingSalary] = useState(false);
 
   // ─── Add Employee State & Handlers ─────────────────────────────────────
@@ -639,12 +645,14 @@ export default function AdminPage() {
   const [deductionEmp, setDeductionEmp] = useState<PayslipRecord | null>(null);
   const [deductionReason, setDeductionReason] = useState("");
   const [deductionAmount, setDeductionAmount] = useState<number>(0);
+  const [deductionMode, setDeductionMode] = useState<AdjustmentMode>("amount");
   const [isUpdatingDeductions, setIsUpdatingDeductions] = useState(false);
 
   // Reimbursement (one-off addition on payslip)
   const [reimbursementEmp, setReimbursementEmp] = useState<PayslipRecord | null>(null);
   const [reimbursementReason, setReimbursementReason] = useState("");
   const [reimbursementAmount, setReimbursementAmount] = useState<number>(0);
+  const [reimbursementMode, setReimbursementMode] = useState<AdjustmentMode>("amount");
   const [isUpdatingReimbursement, setIsUpdatingReimbursement] = useState(false);
 
   const buildPayslipOverrideBase = useCallback((record: PayslipRecord) => {
@@ -7968,7 +7976,7 @@ export default function AdminPage() {
                   </div>
                   <div className="text-left">
                     <div className="font-bold text-gray-900">Increment Salary</div>
-                    <div className="text-xs text-gray-500">Apply percentage increase</div>
+                    <div className="text-xs text-gray-500">Apply percentage or fixed ₹ increase</div>
                   </div>
                 </button>
 
@@ -8039,16 +8047,60 @@ export default function AdminPage() {
                 </div>
 
                 <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-2 bg-gray-100 p-1 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setReimbursementMode("amount")}
+                      className={`py-2 rounded-lg text-xs font-bold transition-colors ${
+                        reimbursementMode === "amount"
+                          ? "bg-white text-emerald-700 shadow-sm"
+                          : "text-gray-600 hover:text-gray-900"
+                      }`}
+                    >
+                      Fixed Amount (₹)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReimbursementMode("percent")}
+                      className={`py-2 rounded-lg text-xs font-bold transition-colors ${
+                        reimbursementMode === "percent"
+                          ? "bg-white text-emerald-700 shadow-sm"
+                          : "text-gray-600 hover:text-gray-900"
+                      }`}
+                    >
+                      Percentage (%)
+                    </button>
+                  </div>
+
                   <div>
-                    <label className="block text-sm font-semibold text-gray-700 mb-1.5">Amount to Add (₹)</label>
+                    <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+                      {reimbursementMode === "percent"
+                        ? "Percentage of Gross Salary to Add (%)"
+                        : "Amount to Add (₹)"}
+                    </label>
                     <input
                       type="number"
                       autoFocus
+                      min={0}
+                      step="any"
                       value={reimbursementAmount || ""}
                       onChange={(e) => setReimbursementAmount(Number(e.target.value))}
-                      placeholder="e.g. 1000"
+                      placeholder={reimbursementMode === "percent" ? "e.g. 5" : "e.g. 1000"}
                       className="w-full px-4 py-3 border border-gray-200 rounded-xl text-gray-900 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
                     />
+                    {reimbursementMode === "percent" && reimbursementAmount > 0 && (() => {
+                      const baseRef = reimbursementEmp.master?.total ?? reimbursementEmp.earnings?.grossSalary ?? reimbursementEmp.basicSalary ?? 0;
+                      const previewRs = computePercentageOrFixedAmount({
+                        baseAmount: baseRef,
+                        mode: "percent",
+                        value: reimbursementAmount,
+                      });
+                      return (
+                        <div className="mt-1.5 text-xs text-emerald-700 font-semibold">
+                          Calculated addition: +₹{previewRs.toLocaleString("en-IN")} ({reimbursementAmount}% of ₹{baseRef.toLocaleString("en-IN")})
+                        </div>
+                      );
+                    })()}
                   </div>
                   <div>
                     <label className="block text-sm font-semibold text-gray-700 mb-1.5">Reason for Addition</label>
@@ -8056,7 +8108,7 @@ export default function AdminPage() {
                       type="text"
                       value={reimbursementReason}
                       onChange={(e) => setReimbursementReason(e.target.value)}
-                      placeholder='e.g. Incentive / Telephone / Other'
+                      placeholder='e.g. Incentive / Telephone / Bonus'
                       className="w-full px-4 py-3 border border-gray-200 rounded-xl text-gray-900 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
                     />
                   </div>
@@ -8069,15 +8121,26 @@ export default function AdminPage() {
                       Cancel
                     </button>
                     <button
-                      disabled={isUpdatingReimbursement || !reimbursementAmount || !reimbursementReason}
+                      disabled={isUpdatingReimbursement || !reimbursementAmount || reimbursementAmount <= 0 || !reimbursementReason}
                       onClick={async () => {
                         if (!reimbursementEmp) return;
+                        const baseRef = reimbursementEmp.master?.total ?? reimbursementEmp.earnings?.grossSalary ?? reimbursementEmp.basicSalary ?? 0;
+                        const finalAmount = computePercentageOrFixedAmount({
+                          baseAmount: baseRef,
+                          mode: reimbursementMode,
+                          value: reimbursementAmount,
+                        });
+                        if (finalAmount <= 0) return;
+                        const finalReason =
+                          reimbursementMode === "percent"
+                            ? `${reimbursementReason.trim()} (${reimbursementAmount}%)`
+                            : reimbursementReason.trim();
                         setIsUpdatingReimbursement(true);
                         try {
                           const base = buildPayslipOverrideBase(reimbursementEmp);
                           const updatedOverrides = {
                             ...base,
-                            reimbursements: [...(base.reimbursements ?? []), { amount: reimbursementAmount, reason: reimbursementReason }],
+                            reimbursements: [...(base.reimbursements ?? []), { amount: finalAmount, reason: finalReason }],
                           };
 
                           const res = await fetch("/api/payslip-overrides", {
@@ -8192,16 +8255,60 @@ export default function AdminPage() {
                       </div>
                     );
                   })()}
+                  <div className="grid grid-cols-2 gap-2 bg-gray-100 p-1 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setDeductionMode("amount")}
+                      className={`py-2 rounded-lg text-xs font-bold transition-colors ${
+                        deductionMode === "amount"
+                          ? "bg-white text-rose-700 shadow-sm"
+                          : "text-gray-600 hover:text-gray-900"
+                      }`}
+                    >
+                      Fixed Amount (₹)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeductionMode("percent")}
+                      className={`py-2 rounded-lg text-xs font-bold transition-colors ${
+                        deductionMode === "percent"
+                          ? "bg-white text-rose-700 shadow-sm"
+                          : "text-gray-600 hover:text-gray-900"
+                      }`}
+                    >
+                      Percentage (%)
+                    </button>
+                  </div>
+
                   <div>
-                    <label className="block text-sm font-semibold text-gray-700 mb-1.5">Amount to Deduct (₹)</label>
+                    <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+                      {deductionMode === "percent"
+                        ? "Percentage of Package to Deduct (%)"
+                        : "Amount to Deduct (₹)"}
+                    </label>
                     <input
                       type="number"
                       autoFocus
+                      min={0}
+                      step="any"
                       value={deductionAmount || ""}
                       onChange={(e) => setDeductionAmount(Number(e.target.value))}
-                      placeholder="e.g. 500"
+                      placeholder={deductionMode === "percent" ? "e.g. 5" : "e.g. 500"}
                       className="w-full px-4 py-3 border border-gray-200 rounded-xl text-gray-900 font-medium focus:outline-none focus:ring-2 focus:ring-rose-500 focus:border-transparent transition-all"
                     />
+                    {deductionMode === "percent" && deductionAmount > 0 && (() => {
+                      const baseRef = deductionEmp.master?.total ?? deductionEmp.earnings?.grossSalary ?? deductionEmp.basicSalary ?? 0;
+                      const previewRs = computePercentageOrFixedAmount({
+                        baseAmount: baseRef,
+                        mode: "percent",
+                        value: deductionAmount,
+                      });
+                      return (
+                        <div className="mt-1.5 text-xs text-rose-700 font-semibold">
+                          Calculated deduction: -₹{previewRs.toLocaleString("en-IN")} ({deductionAmount}% of ₹{baseRef.toLocaleString("en-IN")})
+                        </div>
+                      );
+                    })()}
                   </div>
                   <div>
                     <label className="block text-sm font-semibold text-gray-700 mb-1.5">Reason for Deduction</label>
@@ -8222,7 +8329,7 @@ export default function AdminPage() {
                       Cancel
                     </button>
                     <button
-                      disabled={isUpdatingDeductions || !deductionAmount || !deductionReason}
+                      disabled={isUpdatingDeductions || !deductionAmount || deductionAmount <= 0 || !deductionReason}
                       onClick={async () => {
                         const matchedUser = employees.find(e =>
                           normalizeName(e.name ?? "") === normalizeName(deductionEmp.employeeName)
@@ -8232,10 +8339,22 @@ export default function AdminPage() {
                           return;
                         }
 
+                        const baseRef = deductionEmp.master?.total ?? deductionEmp.earnings?.grossSalary ?? deductionEmp.basicSalary ?? 0;
+                        const finalAmount = computePercentageOrFixedAmount({
+                          baseAmount: baseRef,
+                          mode: deductionMode,
+                          value: deductionAmount,
+                        });
+                        if (finalAmount <= 0) return;
+                        const finalReason =
+                          deductionMode === "percent"
+                            ? `${deductionReason.trim()} (${deductionAmount}%)`
+                            : deductionReason.trim();
+
                         setIsUpdatingDeductions(true);
                         try {
                           const currentDeductions = matchedUser.deductions ?? [];
-                          const newDeductions = [...currentDeductions, { amount: deductionAmount, reason: deductionReason }];
+                          const newDeductions = [...currentDeductions, { amount: finalAmount, reason: finalReason }];
                           
                           const res = await fetch("/api/users", {
                             method: "PATCH",
@@ -8468,106 +8587,150 @@ export default function AdminPage() {
                   </div>
                 </div>
 
-                <div className="space-y-4">
-                  <div>
-                    <label className="block text-sm font-semibold text-gray-700 mb-1.5">
-                      Increase salary package by percentage (%)
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="number"
-                        autoFocus
-                        value={salaryIncreasePercent || ""}
-                        onChange={(e) => setSalaryIncreasePercent(Number(e.target.value))}
-                        placeholder="e.g. 10"
-                        className="w-full pl-4 pr-12 py-3 border border-gray-200 rounded-xl text-gray-900 font-medium focus:outline-none focus:ring-2 focus:ring-[#FF5800] focus:border-transparent transition-all"
-                      />
-                      <div className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 font-bold">%</div>
-                    </div>
-                  </div>
+                {(() => {
+                  const baseBasic = salaryIncreaseEmp.master?.basic ?? salaryIncreaseEmp.basicSalary ?? 0;
+                  const baseHra = salaryIncreaseEmp.master?.hra ?? 0;
+                  const baseOther = salaryIncreaseEmp.master?.other ?? 0;
+                  const currentTotal = salaryIncreaseEmp.master?.total ?? (baseBasic + baseHra + baseOther);
+                  const adj = computeAdjustedSalaryPackage({
+                    currentTotal,
+                    direction: "increment",
+                    mode: salaryAdjustMode,
+                    value: salaryIncreasePercent,
+                  });
+                  const previewScaled = scaleSalaryComponents(
+                    baseBasic,
+                    baseHra,
+                    baseOther,
+                    adj.newTotal,
+                    Boolean(salaryIncreaseEmp.isDirect)
+                  );
+                  const canApply = !isUpdatingSalary && salaryIncreasePercent > 0 && adj.newTotal > 0;
 
-                  {salaryIncreasePercent > 0 && (
-                    <div className="bg-[#FFF4EE] border border-[#FFAC80]/40 rounded-xl p-4 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm text-[#B83D00] font-medium">New Total Package:</span>
-                        <span className="text-[#B83D00] font-bold text-lg">
-                          ₹{Math.round((salaryIncreaseEmp.master?.total ?? salaryIncreaseEmp.basicSalary) * (1 + salaryIncreasePercent / 100)).toLocaleString()}
-                        </span>
+                  return (
+                    <div className="space-y-4">
+                      {/* Mode Toggle: Percentage (%) vs Fixed Amount (₹) */}
+                      <div className="grid grid-cols-2 gap-2 bg-gray-100 p-1 rounded-xl">
+                        <button
+                          type="button"
+                          onClick={() => setSalaryAdjustMode("percent")}
+                          className={`py-2 rounded-lg text-xs font-bold transition-colors ${
+                            salaryAdjustMode === "percent"
+                              ? "bg-white text-[#B83D00] shadow-sm"
+                              : "text-gray-600 hover:text-gray-900"
+                          }`}
+                        >
+                          By Percentage (%)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSalaryAdjustMode("amount")}
+                          className={`py-2 rounded-lg text-xs font-bold transition-colors ${
+                            salaryAdjustMode === "amount"
+                              ? "bg-white text-[#B83D00] shadow-sm"
+                              : "text-gray-600 hover:text-gray-900"
+                          }`}
+                        >
+                          By Fixed Amount (₹)
+                        </button>
                       </div>
-                      <div className="grid grid-cols-3 gap-2 text-[10px] text-[#FF5800] font-semibold opacity-80 pt-1 border-t border-[#FFAC80]/40">
-                        <div>Basic: +₹{Math.round((salaryIncreaseEmp.master?.basic ?? 0) * (salaryIncreasePercent / 100)).toLocaleString()}</div>
-                        <div>HRA: +₹{Math.round((salaryIncreaseEmp.master?.hra ?? 0) * (salaryIncreasePercent / 100)).toLocaleString()}</div>
-                        <div>Other: +₹{Math.round((salaryIncreaseEmp.master?.other ?? 0) * (salaryIncreasePercent / 100)).toLocaleString()}</div>
+
+                      <div>
+                        <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+                          Increase salary package by{" "}
+                          {salaryAdjustMode === "percent" ? "percentage (%)" : "amount (₹)"}
+                        </label>
+                        <div className="relative">
+                          <input
+                            type="number"
+                            autoFocus
+                            min={0}
+                            step="any"
+                            value={salaryIncreasePercent || ""}
+                            onChange={(e) => setSalaryIncreasePercent(Number(e.target.value))}
+                            placeholder={salaryAdjustMode === "percent" ? "e.g. 10" : "e.g. 5000"}
+                            className="w-full pl-4 pr-12 py-3 border border-gray-200 rounded-xl text-gray-900 font-medium focus:outline-none focus:ring-2 focus:ring-[#FF5800] focus:border-transparent transition-all"
+                          />
+                          <div className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 font-bold">
+                            {salaryAdjustMode === "percent" ? "%" : "₹"}
+                          </div>
+                        </div>
+                      </div>
+
+                      {salaryIncreasePercent > 0 && (
+                        <div className="bg-[#FFF4EE] border border-[#FFAC80]/40 rounded-xl p-4 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs sm:text-sm font-medium text-[#B83D00]">
+                              New Total (+₹{adj.delta.toLocaleString("en-IN")} • +{adj.effectivePercent}%):
+                            </span>
+                            <span className="font-bold text-lg text-[#B83D00]">
+                              ₹{adj.newTotal.toLocaleString("en-IN")}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 text-[10px] text-gray-700 font-semibold pt-1 border-t border-black/10">
+                            <div>Basic: ₹{previewScaled.basic.toLocaleString("en-IN")}</div>
+                            <div>HRA: ₹{previewScaled.hra.toLocaleString("en-IN")}</div>
+                            <div>Other: ₹{previewScaled.other.toLocaleString("en-IN")}</div>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex gap-3 pt-2">
+                        <button
+                          onClick={() => setSalaryIncreaseEmp(null)}
+                          className="flex-1 px-4 py-3 border border-gray-200 rounded-xl text-gray-600 font-bold hover:bg-gray-50 transition-colors"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          disabled={!canApply}
+                          onClick={async () => {
+                            const matchedUser = employees.find(e =>
+                              normalizeName(e.name ?? "") === normalizeName(salaryIncreaseEmp.employeeName)
+                            );
+                            if (!matchedUser) {
+                              alert("Could not find registered user for this employee.");
+                              return;
+                            }
+
+                            setIsUpdatingSalary(true);
+                            try {
+                              const res = await fetch("/api/users", {
+                                method: "PATCH",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({
+                                  userId: matchedUser.id,
+                                  basicSalary: previewScaled.basic,
+                                  hra: previewScaled.hra,
+                                  otherAllowances: previewScaled.other,
+                                  salary: adj.newTotal,
+                                  totalLeaves: matchedUser.totalLeaves,
+                                }),
+                              });
+
+                              if (res.ok) {
+                                setSalaryIncreaseEmp(null);
+                                setSalaryIncreasePercent(0);
+                                await fetchEmployees();
+                                await fetchPayslipGroups();
+                              } else {
+                                const err = await res.json();
+                                alert(err.error || "Failed to update salary");
+                              }
+                            } catch {
+                              alert("An error occurred while updating salary");
+                            } finally {
+                              setIsUpdatingSalary(false);
+                            }
+                          }}
+                          className="flex-1 px-4 py-3 bg-[#FF5800] hover:bg-[#E04D00] disabled:opacity-50 text-white font-bold rounded-xl shadow-lg shadow-[#FF5800]/20 transition-all active:scale-95"
+                        >
+                          {isUpdatingSalary ? "Updating..." : "Apply Increment"}
+                        </button>
                       </div>
                     </div>
-                  )}
-
-                  <div className="flex gap-3 pt-2">
-                    <button
-                      onClick={() => setSalaryIncreaseEmp(null)}
-                      className="flex-1 px-4 py-3 border border-gray-200 rounded-xl text-gray-600 font-bold hover:bg-gray-50 transition-colors"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      disabled={isUpdatingSalary || salaryIncreasePercent <= 0}
-                      onClick={async () => {
-                        const matchedUser = employees.find(e =>
-                          normalizeName(e.name ?? "") === normalizeName(salaryIncreaseEmp.employeeName)
-                        );
-                        if (!matchedUser) {
-                          alert("Could not find registered user for this employee.");
-                          return;
-                        }
-
-                        setIsUpdatingSalary(true);
-                        try {
-                          const baseBasic = salaryIncreaseEmp.master?.basic ?? salaryIncreaseEmp.basicSalary ?? 0;
-                          const baseHra = salaryIncreaseEmp.master?.hra ?? 0;
-                          const baseOther = salaryIncreaseEmp.master?.other ?? 0;
-                          const currentTotal = salaryIncreaseEmp.master?.total ?? (baseBasic + baseHra + baseOther);
-                          const newTotal = Math.round(currentTotal * (1 + salaryIncreasePercent / 100));
-                          const scaled = scaleSalaryComponents(
-                            baseBasic,
-                            baseHra,
-                            baseOther,
-                            newTotal,
-                            Boolean(salaryIncreaseEmp.isDirect)
-                          );
-                          const res = await fetch("/api/users", {
-                            method: "PATCH",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({
-                              userId: matchedUser.id,
-                              basicSalary: scaled.basic,
-                              hra: scaled.hra,
-                              otherAllowances: scaled.other,
-                              salary: newTotal,
-                              totalLeaves: matchedUser.totalLeaves,
-                            }),
-                          });
-
-                          if (res.ok) {
-                            setSalaryIncreaseEmp(null);
-                            setSalaryIncreasePercent(0);
-                            await fetchEmployees();
-                            await fetchPayslipGroups();
-                          } else {
-                            const err = await res.json();
-                            alert(err.error || "Failed to update salary");
-                          }
-                        } catch (err) {
-                          alert("An error occurred while updating salary");
-                        } finally {
-                          setIsUpdatingSalary(false);
-                        }
-                      }}
-                      className="flex-1 px-4 py-3 bg-[#FF5800] hover:bg-[#E04D00] disabled:opacity-50 text-white font-bold rounded-xl shadow-lg shadow-[#FF5800]/20 transition-all active:scale-95"
-                    >
-                      {isUpdatingSalary ? "Updating..." : "OK"}
-                    </button>
-                  </div>
-                </div>
+                  );
+                })()}
               </div>
             </div>
           </div>

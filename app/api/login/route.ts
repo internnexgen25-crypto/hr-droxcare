@@ -3,16 +3,24 @@ import { getCollection, isFirestoreQuotaError, updateDoc } from "@/lib/localdb";
 import { User } from "@/lib/types";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { setSessionCookie } from "@/lib/authServer";
+import { verifyCaptchaChallenge } from "@/lib/captchaUtils";
 
 export async function POST(req: NextRequest) {
   try {
-    const { email, password } = await req.json();
+    const { email, password, captchaToken, captchaAnswer } = await req.json();
     const normalizedEmail = String(email ?? "").trim().toLowerCase();
     const normalizedPassword = String(password ?? "").trim();
 
     if (!normalizedEmail || !normalizedPassword) {
       return NextResponse.json(
         { error: "Email and password are required." },
+        { status: 400 }
+      );
+    }
+
+    if (!verifyCaptchaChallenge(captchaToken, captchaAnswer)) {
+      return NextResponse.json(
+        { error: "Invalid or expired CAPTCHA code. Please enter the characters shown in the image.", captchaError: true },
         { status: 400 }
       );
     }

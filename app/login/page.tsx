@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import AuthSplitShell from "@/app/components/AuthSplitShell";
@@ -10,10 +10,34 @@ export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [captchaImage, setCaptchaImage] = useState("");
+  const [captchaToken, setCaptchaToken] = useState("");
+  const [captchaAnswer, setCaptchaAnswer] = useState("");
+  const [loadingCaptcha, setLoadingCaptcha] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
+
+  const loadCaptcha = useCallback(async () => {
+    setLoadingCaptcha(true);
+    try {
+      const res = await fetch("/api/auth/captcha", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as { imageUrl?: string; token?: string };
+      setCaptchaImage(data.imageUrl || "");
+      setCaptchaToken(data.token || "");
+      setCaptchaAnswer("");
+    } catch {
+      // Ignore transient load error
+    } finally {
+      setLoadingCaptcha(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadCaptcha();
+  }, [loadCaptcha]);
 
   // Forgot Password states
   const [mode, setMode] = useState<"login" | "forgot">("login");
@@ -28,19 +52,29 @@ export default function LoginPage() {
     e.preventDefault();
     setError("");
     setSuccess("");
+    if (!captchaAnswer.trim()) {
+      setError("Please type the characters shown in the CAPTCHA image.");
+      return;
+    }
     setLoading(true);
 
     try {
       const res = await fetch("/api/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({
+          email,
+          password,
+          captchaToken,
+          captchaAnswer: captchaAnswer.trim(),
+        }),
       });
 
       const data = await res.json();
 
       if (!res.ok) {
         setError(data.error || "Login failed.");
+        loadCaptcha();
         return;
       }
 
@@ -222,6 +256,50 @@ export default function LoginPage() {
                 Forgot your password?
               </button>
             </div>
+          </div>
+
+          {/* Security Image CAPTCHA */}
+          <div>
+            <label className={labelCls}>Security Verification</label>
+            <div className="flex items-center gap-2.5 mb-2">
+              <div className="flex-1 h-[68px] rounded-xl border border-slate-300 bg-[#FFF8F5] overflow-hidden flex items-center justify-center">
+                {captchaImage ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={captchaImage}
+                    alt="Security CAPTCHA"
+                    className="w-full h-full object-contain select-none pointer-events-none"
+                    draggable={false}
+                  />
+                ) : (
+                  <span className="text-xs text-slate-400">Loading CAPTCHA...</span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={loadCaptcha}
+                disabled={loadingCaptcha}
+                title="Refresh CAPTCHA image"
+                aria-label="Refresh CAPTCHA image"
+                className="h-[68px] px-3.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-orange-50 hover:border-[#FF5800] text-slate-600 hover:text-[#FF5800] transition-colors flex flex-col items-center justify-center gap-1 text-[11px] font-semibold shrink-0"
+              >
+                <svg className={`w-4 h-4 ${loadingCaptcha ? "animate-spin" : ""}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+                <span>Refresh</span>
+              </button>
+            </div>
+            <input
+              type="text"
+              required
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={8}
+              value={captchaAnswer}
+              onChange={(e) => setCaptchaAnswer(e.target.value.toUpperCase())}
+              placeholder="Type the characters shown above"
+              className={`${inputCls} font-mono uppercase tracking-widest`}
+            />
           </div>
 
           {error && (
