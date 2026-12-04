@@ -30,12 +30,12 @@ export interface BiometricDayDoc {
 
 const DEFAULT_CONFIG: Omit<BiometricSyncConfig, "syncSecret"> = {
   enabled: true,
-  parallelDbType: "msaccess",
-  mdbFilePath: "C:\\Program Files (x86)\\essl\\eTimeTrackLite\\eTimeTrackLite1.mdb",
+  parallelDbType: "mssql",
   serverName: "localhost\\SQLEXPRESS",
   databaseName: "eTimeTrackParallel",
   tableName: "ParallelLogs",
   sqlUsername: "sa",
+  useWindowsAuth: false,
   pollIntervalSeconds: 5,
   allowedDeviceSerials: "",
   firstInOnly: true,
@@ -47,13 +47,15 @@ function generateSecret(): string {
   return `dxc_bio_${crypto.randomBytes(20).toString("hex")}`;
 }
 
-export async function getBiometricConfig(): Promise<BiometricSyncConfig> {
-  const existing = await getDoc<BiometricSyncConfig>("settings", "biometric");
+export async function getBiometricConfig(forceRefresh = false): Promise<BiometricSyncConfig> {
+  const existing = await getDoc<BiometricSyncConfig>("settings", "biometric", forceRefresh);
   const envSecret = process.env.BIOMETRIC_SYNC_SECRET?.trim();
   if (existing) {
     return {
       ...DEFAULT_CONFIG,
       ...existing,
+      parallelDbType: existing.parallelDbType === "mysql" ? "mysql" : "mssql",
+      useWindowsAuth: Boolean(existing.useWindowsAuth),
       firstInOnly: true, // Always enforce First-Face Attendance rule
       syncSecret: envSecret || existing.syncSecret || generateSecret(),
     };
@@ -80,15 +82,9 @@ export async function saveBiometricConfig(
     ...current,
     enabled: typeof patch.enabled === "boolean" ? patch.enabled : current.enabled,
     parallelDbType:
-      patch.parallelDbType === "mysql" ||
-      patch.parallelDbType === "mssql" ||
-      patch.parallelDbType === "msaccess"
+      patch.parallelDbType === "mysql" || patch.parallelDbType === "mssql"
         ? patch.parallelDbType
         : current.parallelDbType,
-    mdbFilePath:
-      typeof patch.mdbFilePath === "string" && patch.mdbFilePath.trim()
-        ? patch.mdbFilePath.trim()
-        : current.mdbFilePath,
     serverName:
       typeof patch.serverName === "string" && patch.serverName.trim()
         ? patch.serverName.trim()
@@ -105,6 +101,10 @@ export async function saveBiometricConfig(
       typeof patch.sqlUsername === "string" && patch.sqlUsername.trim()
         ? patch.sqlUsername.trim()
         : current.sqlUsername,
+    useWindowsAuth:
+      typeof patch.useWindowsAuth === "boolean"
+        ? patch.useWindowsAuth
+        : current.useWindowsAuth,
     pollIntervalSeconds:
       typeof patch.pollIntervalSeconds === "number" && patch.pollIntervalSeconds >= 3
         ? Math.min(3600, Math.round(patch.pollIntervalSeconds))
@@ -132,11 +132,14 @@ export function safeEqualSecrets(a: string, b: string): boolean {
 export async function verifyBiometricApiKey(providedKey: string | null | undefined): Promise<boolean> {
   const key = String(providedKey ?? "").trim();
   if (!key) return false;
-  const cfg = await getBiometricConfig();
-  if (!cfg.enabled) return false;
   const envSecret = process.env.BIOMETRIC_SYNC_SECRET?.trim();
   if (envSecret && safeEqualSecrets(key, envSecret)) return true;
-  return safeEqualSecrets(key, cfg.syncSecret);
+  const cfg = await getBiometricConfig();
+  if (cfg.enabled && safeEqualSecrets(key, cfg.syncSecret)) return true;
+  // Retry once bypassing instance cache in case secret was just rotated on another Serverless instance
+  const freshCfg = await getBiometricConfig(true);
+  if (!freshCfg.enabled) return false;
+  return safeEqualSecrets(key, freshCfg.syncSecret);
 }
 
 /**
@@ -215,7 +218,7 @@ export async function ingestBiometricPunches(params: {
   let latestPunchTs = "";
 
   for (const [dateStr, incomingForDay] of byDate.entries()) {
-    const existingDoc = await getDoc<BiometricDayDoc>("biometricPunchDays", dateStr);
+    const existingDoc = await getDoc<BiometricDayDoc>("biometricPunchDays", dateStr, true);
     const existingPunches = Array.isArray(existingDoc?.punches) ? existingDoc.punches : [];
     const seenKeys = new Set(existingPunches.map((p) => p.dedupKey));
 
@@ -255,10 +258,10 @@ export async function ingestBiometricPunches(params: {
       rawRange?: string;
       fileName?: string;
       records?: AttendanceRecord[];
-    }>("monthlyAttendance", docId);
+    }>("monthlyAttendance", docId, true);
 
     // Collect all stored biometric punches for dates in this month
-    const allMonthDayDocs = await getCollection<BiometricDayDoc>("biometricPunchDays");
+    const allMonthDayDocs = await getCollection<BiometricDayDoc>("biometricPunchDays", undefined, true);
     const monthPunches: BiometricPunchRecord[] = [];
     for (const d of allMonthDayDocs) {
       if (d.monthLabel === monthLabel && Array.isArray(d.punches)) {
@@ -371,10 +374,10 @@ export async function queryBiometricLogsAndSummaries(params: {
   let allPunches: BiometricPunchRecord[] = [];
 
   if (targetDate) {
-    const doc = await getDoc<BiometricDayDoc>("biometricPunchDays", targetDate);
+    const doc = await getDoc<BiometricDayDoc>("biometricPunchDays", targetDate, true);
     allPunches = Array.isArray(doc?.punches) ? doc.punches : [];
   } else {
-    const docs = await getCollection<BiometricDayDoc>("biometricPunchDays");
+    const docs = await getCollection<BiometricDayDoc>("biometricPunchDays", undefined, true);
     for (const d of docs) {
       if (targetMonth && d.monthLabel !== targetMonth) continue;
       if (Array.isArray(d.punches)) allPunches.push(...d.punches);
@@ -405,7 +408,7 @@ export async function queryBiometricLogsAndSummaries(params: {
   const todayDoc =
     targetDate === todayDate
       ? null
-      : await getDoc<BiometricDayDoc>("biometricPunchDays", todayDate);
+      : await getDoc<BiometricDayDoc>("biometricPunchDays", todayDate, true);
   let todayList =
     targetDate === todayDate
       ? allPunches
@@ -506,20 +509,18 @@ export function buildWindowsSyncAgentPs1(params: {
 }): string {
   const { portalBaseUrl, cfg } = params;
   const endpoint = `${portalBaseUrl.replace(/\/$/, "")}/api/biometric/punch`;
-  const dbName = cfg.databaseName || "eTimeTrackParallel";
-  const tableName = cfg.tableName || "ParallelLogs";
-  const serverName = cfg.serverName || "localhost\\SQLEXPRESS";
-  const mdbPath = (cfg.mdbFilePath || "C:\\Program Files (x86)\\essl\\eTimeTrackLite\\eTimeTrackLite1.mdb").replace(/"/g, "");
+  const dbType = cfg.parallelDbType === "mysql" ? "mysql" : "mssql";
+  const dbName = (cfg.databaseName || "eTimeTrackParallel").replace(/"/g, "");
+  const tableName = (cfg.tableName || "ParallelLogs").replace(/[^a-zA-Z0-9_]/g, "") || "ParallelLogs";
+  const serverName = (cfg.serverName || "localhost\\SQLEXPRESS").replace(/"/g, "");
   const pollSec = cfg.pollIntervalSeconds || 5;
-  const sqlUser = cfg.sqlUsername || "sa";
+  const sqlUser = (cfg.sqlUsername || "sa").replace(/"/g, "");
+  const winAuthLiteral = cfg.useWindowsAuth ? "$true" : "$false";
 
   return `# =====================================================================
-# Droxcare HRIS - eSSL eTimeTrackLite Live Sync Agent (Vercel Bridge)
-# Supports:
-#   1) "msaccess" - Reads eTimeTrackLite's built-in .mdb directly (NO SQL Server Express needed!)
-#   2) "mssql"    - Reads MS SQL Server Parallel Export table (ParallelLogs)
-#   3) "mysql"    - Reads MySQL Parallel Export table (ParallelLogs)
-# Portal rule: Logs EVERY scan immediately, marks attendance ONLY on 1st face!
+# Droxcare HRIS - eSSL eTimeTrackLite Parallel DB Sync Agent
+# Mode: Parallel Database Export ONLY ("mssql" or "mysql")
+# Portal rule: Logs EVERY scan in real time; marks attendance on 1st face!
 # =====================================================================
 
 $ErrorActionPreference = "Stop"
@@ -527,34 +528,44 @@ $ErrorActionPreference = "Stop"
 # --- Configuration (auto-generated from HR Admin Portal) ---
 $PortalEndpoint = "${endpoint}"
 $ApiKey         = "${cfg.syncSecret}"
-$DbType         = "${cfg.parallelDbType}"     # "msaccess", "mssql", or "mysql"
-$MdbFilePath    = "${mdbPath}"
+$DbType         = "${dbType}"     # "mssql" or "mysql"
 $SqlServer      = "${serverName}"
 $DatabaseName   = "${dbName}"
 $TableName      = "${tableName}"
 $SqlUsername    = "${sqlUser}"
-$SqlPassword    = $env:ETIMETRACK_SQL_PASSWORD
-if ([string]::IsNullOrWhiteSpace($SqlPassword)) {
-  $SqlPassword = "CHANGE_THIS_TO_YOUR_SQL_PASSWORD"
-}
-$UseWindowsAuth = $false
+$UseWindowsAuth = ${winAuthLiteral}
 $PollSeconds    = ${pollSec}
 
-# MS Access Jet OLEDB requires 32-bit PowerShell on Windows 10/11
-if ($DbType -eq "msaccess" -and [IntPtr]::Size -eq 8) {
-  $ps32 = Join-Path $env:WINDIR "SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe"
-  if (Test-Path $ps32) {
-    Write-Host "Switching to 32-bit PowerShell for built-in Windows MS Access Jet OLEDB..."
-    & $ps32 -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath
-    exit $LASTEXITCODE
-  }
+$BaseDataDir = if ([System.Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { $env:ProgramData } else { $env:LOCALAPPDATA }
+if ([string]::IsNullOrWhiteSpace($BaseDataDir)) { $BaseDataDir = $env:TEMP }
+$StateDir     = Join-Path $BaseDataDir "DroxcareBiometricSync"
+$CursorFile   = Join-Path $StateDir "last_log_id.txt"
+$TsCursorFile = Join-Path $StateDir "last_log_ts.txt"
+$LogFile      = Join-Path $StateDir "sync.log"
+if (!(Test-Path $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+
+# Resolve SQL credentials cleanly from env, db.secret, or use_win_auth.flag
+$SecretPaths = @(
+  (Join-Path $PSScriptRoot "db.secret"),
+  (Join-Path $StateDir "db.secret")
+)
+$WinAuthFlags = @(
+  (Join-Path $PSScriptRoot "use_win_auth.flag"),
+  (Join-Path $StateDir "use_win_auth.flag")
+)
+foreach ($wf in $WinAuthFlags) {
+  if (Test-Path $wf) { $UseWindowsAuth = $true }
 }
 
-$StateDir   = Join-Path $env:ProgramData "DroxcareBiometricSync"
-$CursorFile = Join-Path $StateDir "last_log_id.txt"
-$LogFile    = Join-Path $StateDir "sync.log"
-
-if (!(Test-Path $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+$SqlPassword = $env:ETIMETRACK_SQL_PASSWORD
+if ([string]::IsNullOrWhiteSpace($SqlPassword)) {
+  foreach ($sf in $SecretPaths) {
+    if (Test-Path $sf) {
+      $rawSec = Get-Content -Path $sf -Raw -ErrorAction SilentlyContinue
+      if ($rawSec) { $SqlPassword = $rawSec.Trim(); break }
+    }
+  }
+}
 
 function Write-SyncLog($msg) {
   $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') | $msg"
@@ -562,259 +573,253 @@ function Write-SyncLog($msg) {
   Add-Content -Path $LogFile -Value $line -ErrorAction SilentlyContinue
 }
 
-function Resolve-EsslMdbPath([string]$preferred) {
-  if ($preferred -and (Test-Path $preferred)) { return $preferred }
-  $searchRoots = @(
-    "C:\\Program Files (x86)\\essl\\eTimeTrackLite",
-    "C:\\Program Files\\essl\\eTimeTrackLite",
-    "C:\\Program Files (x86)\\essl",
-    "C:\\eTimeTrackLite",
-    "C:\\essl",
-    "D:\\eTimeTrackLite",
-    "D:\\essl"
-  )
-  foreach ($dir in $searchRoots) {
-    if (Test-Path $dir) {
-      $found = Get-ChildItem -Path $dir -Filter "*.mdb" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-      if ($found) { return $found.FullName }
-    }
-  }
-  return $preferred
-}
-
 function Get-RowCol($reader, [string[]]$names, [string]$fallback = "") {
+  $colLookup = @{}
+  for ($i = 0; $i -lt $reader.FieldCount; $i++) {
+    $cname = $reader.GetName($i)
+    if ($cname) { $colLookup[$cname.ToLowerInvariant()] = $i }
+  }
   foreach ($n in $names) {
-    try {
-      $ord = $reader.GetOrdinal($n)
-      if ($ord -ge 0 -and -not $reader.IsDBNull($ord)) {
+    $key = $n.ToLowerInvariant()
+    if ($colLookup.ContainsKey($key)) {
+      $ord = $colLookup[$key]
+      if (-not $reader.IsDBNull($ord)) {
         $v = [string]$reader.GetValue($ord)
         if (-not [string]::IsNullOrWhiteSpace($v)) { return $v.Trim() }
       }
-    } catch {}
+    }
   }
   return $fallback
 }
 
+function Get-RowDateStr($reader, [string[]]$names) {
+  $colLookup = @{}
+  for ($i = 0; $i -lt $reader.FieldCount; $i++) {
+    $cname = $reader.GetName($i)
+    if ($cname) { $colLookup[$cname.ToLowerInvariant()] = $i }
+  }
+  foreach ($n in $names) {
+    $key = $n.ToLowerInvariant()
+    if ($colLookup.ContainsKey($key)) {
+      $ord = $colLookup[$key]
+      if (-not $reader.IsDBNull($ord)) {
+        $rawVal = $reader.GetValue($ord)
+        if ($rawVal -is [datetime]) {
+          return ([datetime]$rawVal).ToString("yyyy-MM-dd HH:mm:ss")
+        }
+        try {
+          return ([datetime]::Parse([string]$rawVal)).ToString("yyyy-MM-dd HH:mm:ss")
+        } catch {
+          return ([string]$rawVal).Trim()
+        }
+      }
+    }
+  }
+  return ""
+}
+
+function Open-ParallelConnection {
+  if ($DbType -eq "mssql") {
+    if ($UseWindowsAuth) {
+      $connStr = "Server=$SqlServer;Database=$DatabaseName;Integrated Security=True;TrustServerCertificate=True;"
+    } else {
+      $connStr = "Server=$SqlServer;Database=$DatabaseName;User Id=$SqlUsername;Password=$SqlPassword;TrustServerCertificate=True;"
+    }
+    $c = New-Object System.Data.SqlClient.SqlConnection($connStr)
+    $c.Open()
+    return $c
+  }
+
+  $drivers = @(
+    "MySQL ODBC 8.4 Unicode Driver",
+    "MySQL ODBC 8.0 Unicode Driver",
+    "MySQL ODBC 8.0 ANSI Driver",
+    "MySQL ODBC 5.3 Unicode Driver"
+  )
+  $lastErr = $null
+  foreach ($drv in $drivers) {
+    try {
+      $connStr = "Driver={$drv};Server=$SqlServer;Database=$DatabaseName;User=$SqlUsername;Password=$SqlPassword;Option=3;"
+      $c = New-Object System.Data.Odbc.OdbcConnection($connStr)
+      $c.Open()
+      return $c
+    } catch {
+      $lastErr = $_
+    }
+  }
+  throw $lastErr
+}
+
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-Write-SyncLog "Starting Droxcare eSSL Sync Agent (mode=$DbType, poll=$($PollSeconds)s) -> $PortalEndpoint"
+Write-SyncLog "Starting Droxcare eSSL Parallel Sync Agent (mode=$DbType, server=$SqlServer, db=$DatabaseName, table=$TableName, poll=$($PollSeconds)s) -> $PortalEndpoint"
+if (-not $UseWindowsAuth -and [string]::IsNullOrWhiteSpace($SqlPassword)) {
+  Write-SyncLog "WARNING: SQL password is empty. Run install-essl-background-sync.bat or set ETIMETRACK_SQL_PASSWORD (unless Windows Auth is enabled)."
+}
+
+$loggedConnectedOnce = $false
 
 while ($true) {
+  $conn = $null
   try {
-    if ($DbType -eq "msaccess") {
-      $srcMdb = Resolve-EsslMdbPath $MdbFilePath
-      if (!(Test-Path $srcMdb)) {
-        Write-SyncLog "WAITING: Cannot find eTimeTrackLite .mdb file at '$srcMdb'. Update path in Portal Setup."
-        Start-Sleep -Seconds $PollSeconds
-        continue
-      }
+    $conn = Open-ParallelConnection
 
-      # Safe read-only snapshot so eTimeTrackLite never gets file-locked
-      $snapMdb = Join-Path $env:TEMP "droxcare_ettl_snapshot.mdb"
-      Copy-Item -Path $srcMdb -Destination $snapMdb -Force
+    # Inspect table columns dynamically so custom Parallel Export column names work reliably
+    $schemaCmd = $conn.CreateCommand()
+    $schemaCmd.CommandText = if ($DbType -eq "mssql") { "SELECT TOP 1 * FROM [$TableName]" } else { "SELECT * FROM \`$TableName\` LIMIT 1" }
+    $schemaRdr = $schemaCmd.ExecuteReader()
+    $actualCols = @()
+    for ($i = 0; $i -lt $schemaRdr.FieldCount; $i++) {
+      $actualCols += $schemaRdr.GetName($i)
+    }
+    $schemaRdr.Close()
 
-      $conn = $null
-      foreach ($provider in @("Microsoft.Jet.OLEDB.4.0", "Microsoft.ACE.OLEDB.12.0")) {
-        try {
-          $tryConn = New-Object System.Data.OleDb.OleDbConnection("Provider=$provider;Data Source=$snapMdb;Mode=Read;")
-          $tryConn.Open()
-          $conn = $tryConn
-          break
-        } catch {}
-      }
-      if (-not $conn) {
-        throw "Could not open '$srcMdb'. Run using 32-bit PowerShell (C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe)."
-      }
+    $idCol = $null
+    foreach ($candidate in @("DeviceLogId", "LogId", "Id", "ID")) {
+      $match = $actualCols | Where-Object { $_.Equals($candidate, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+      if ($match) { $idCol = $match; break }
+    }
 
-      # Read Employees code -> name lookup map if available
-      $empNameMap = @{}
-      try {
-        $empCmd = $conn.CreateCommand()
-        $empCmd.CommandText = "SELECT * FROM Employees"
-        $empRdr = $empCmd.ExecuteReader()
-        while ($empRdr.Read()) {
-          $en = Get-RowCol $empRdr @("EmployeeName","EmpName","Name")
-          $ec1 = Get-RowCol $empRdr @("EmployeeCode","EmpCode")
-          $ec2 = Get-RowCol $empRdr @("EmployeeCodeInDevice","DeviceCode")
-          if ($ec1 -and $en) { $empNameMap[$ec1] = $en }
-          if ($ec2 -and $en) { $empNameMap[$ec2] = $en }
-        }
-        $empRdr.Close()
-      } catch {}
+    $dateCol = $null
+    foreach ($candidate in @("LogDate", "PunchDateTime", "AttTime", "DateTime", "LogTime")) {
+      $match = $actualCols | Where-Object { $_.Equals($candidate, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+      if ($match) { $dateCol = $match; break }
+    }
 
-      # Detect current month's DeviceLogs_<M>_<Y> table (or fallback to DeviceLogs)
-      $now = Get-Date
-      $mTable = "DeviceLogs_$($now.Month)_$($now.Year)"
-      $tablesSchema = $conn.GetSchema("Tables")
-      $tableNames = @()
-      foreach ($row in $tablesSchema.Rows) { $tableNames += [string]$row["TABLE_NAME"] }
-      $targetMdbTable = if ($tableNames -contains $mTable) { $mTable } elseif ($tableNames -contains "DeviceLogs") { "DeviceLogs" } else { "" }
-
-      if ($targetMdbTable) {
-        $mdbCursorFile = Join-Path $StateDir "cursor_$targetMdbTable.txt"
-        $mdbLastId = 0
-        if (Test-Path $mdbCursorFile) {
-          $rawC = (Get-Content $mdbCursorFile -Raw -ErrorAction SilentlyContinue)
-          if ($rawC) {
-            $trimmedC = $rawC.Trim()
-            if ($trimmedC -match '^\\d+$') { $mdbLastId = [long]$trimmedC }
-          }
-        }
-
-        $cmd = $conn.CreateCommand()
-        $cmd.CommandText = "SELECT TOP 200 * FROM [$targetMdbTable] WHERE DeviceLogId > $mdbLastId ORDER BY DeviceLogId ASC"
-        $reader = $cmd.ExecuteReader()
-        $batch = @()
-        $maxId = $mdbLastId
-        while ($reader.Read()) {
-          $rowId = [long]$reader["DeviceLogId"]
-          if ($rowId -gt $maxId) { $maxId = $rowId }
-          $uid = Get-RowCol $reader @("UserId","EmployeeCode","EmpCode","EnrollNumber")
-          $eName = if ($uid -and $empNameMap.ContainsKey($uid)) { $empNameMap[$uid] } else { Get-RowCol $reader @("EmployeeName","EmpName","Name") }
-          $logDt = [datetime]$reader["LogDate"]
-          $devId = Get-RowCol $reader @("DeviceId","SerialNumber","SN")
-          $vMode = Get-RowCol $reader @("VerificationMode","VerifyMode","C1") "Face"
-          $dirVal = Get-RowCol $reader @("Direction","C2") "auto"
-          if ($uid) {
-            $batch += @{
-              rawLogId         = "$targetMdbTable-$rowId"
-              employeeCode     = $uid
-              employeeName     = $eName
-              logDate          = $logDt.ToString("yyyy-MM-dd HH:mm:ss")
-              deviceId         = $devId
-              direction        = $dirVal
-              verificationMode = $vMode
-              source           = "etimetracklite-agent"
-            }
-          }
-        }
-        $reader.Close()
-
-        if ($batch.Count -gt 0) {
-          $payload = @{ punches = $batch } | ConvertTo-Json -Depth 5 -Compress
-          $headers = @{ "Content-Type" = "application/json"; "x-api-key" = $ApiKey }
-          $resp = Invoke-RestMethod -Uri $PortalEndpoint -Method Post -Headers $headers -Body $payload -TimeoutSec 30
-          Set-Content -Path $mdbCursorFile -Value ([string]$maxId)
-          Write-SyncLog "Synced $($batch.Count) scan(s) from $targetMdbTable -> inserted=$($resp.inserted), dup=$($resp.duplicatesSkipped)"
-        }
-      } else {
-        Write-SyncLog "INFO: Waiting for '$mTable' table in '$srcMdb' (created on 1st device download)."
-      }
-      $conn.Close()
-      Start-Sleep -Seconds $PollSeconds
-      continue
+    if (-not $idCol -and -not $dateCol) {
+      throw "Table '$TableName' has neither an ID column (DeviceLogId/LogId/Id) nor a LogDate column."
     }
 
     $lastId = 0
     if (Test-Path $CursorFile) {
-      $rawCursor = (Get-Content $CursorFile -Raw -ErrorAction SilentlyContinue)
-      if ($rawCursor) {
-        $trimmedCursor = $rawCursor.Trim()
-        if ($trimmedCursor -match '^\\d+$') { $lastId = [long]$trimmedCursor }
+      $rawCursor = Get-Content $CursorFile -Raw -ErrorAction SilentlyContinue
+      if ($rawCursor -and $rawCursor.Trim() -match '^\\d+$') {
+        $lastId = [long]$rawCursor.Trim()
       }
     }
 
-    if ($DbType -eq "mssql") {
-      if ($UseWindowsAuth) {
-        $connStr = "Server=$SqlServer;Database=$DatabaseName;Integrated Security=True;TrustServerCertificate=True;"
+    $lastTs = "2000-01-01 00:00:00"
+    if (Test-Path $TsCursorFile) {
+      $rawTs = Get-Content $TsCursorFile -Raw -ErrorAction SilentlyContinue
+      if ($rawTs -and -not [string]::IsNullOrWhiteSpace($rawTs)) {
+        $lastTs = $rawTs.Trim()
+      }
+    }
+
+    $cmd = $conn.CreateCommand()
+    $usedInitialDesc = $false
+
+    if ($idCol) {
+      if ($lastId -eq 0) {
+        $usedInitialDesc = $true
+        $cmd.CommandText = if ($DbType -eq "mssql") {
+          "SELECT TOP 200 * FROM [$TableName] ORDER BY [$idCol] DESC"
+        } else {
+          "SELECT * FROM \`$TableName\` ORDER BY \`$idCol\` DESC LIMIT 200"
+        }
       } else {
-        $connStr = "Server=$SqlServer;Database=$DatabaseName;User Id=$SqlUsername;Password=$SqlPassword;TrustServerCertificate=True;"
-      }
-
-      $conn = New-Object System.Data.SqlClient.SqlConnection($connStr)
-      $conn.Open()
-      $cmd = $conn.CreateCommand()
-      # Supports custom ParallelLogs table (DeviceLogId) or eTimeTrackLite DeviceLogs_<M>_<Y>
-      $cmd.CommandText = @"
-SELECT TOP 200
-  DeviceLogId,
-  EmployeeCode,
-  ISNULL(EmployeeName, '') AS EmployeeName,
-  CONVERT(varchar(19), LogDate, 120) AS LogDate,
-  ISNULL(DeviceId, '') AS DeviceId,
-  ISNULL(DeviceSName, '') AS DeviceSName,
-  ISNULL(Direction, 'auto') AS Direction,
-  ISNULL(VerificationMode, ISNULL(C1, 'Face')) AS VerificationMode
-FROM [$TableName]
-WHERE DeviceLogId > @lastId
-ORDER BY DeviceLogId ASC
-"@
-      $param = $cmd.Parameters.Add("@lastId", [System.Data.SqlDbType]::BigInt)
-      $param.Value = $lastId
-
-      $reader = $cmd.ExecuteReader()
-      $batch = @()
-      $maxId = $lastId
-      while ($reader.Read()) {
-        $rowId = [long]$reader["DeviceLogId"]
-        if ($rowId -gt $maxId) { $maxId = $rowId }
-        $batch += @{
-          rawLogId         = [string]$rowId
-          employeeCode     = [string]$reader["EmployeeCode"]
-          employeeName     = [string]$reader["EmployeeName"]
-          logDate          = [string]$reader["LogDate"]
-          deviceId         = [string]$reader["DeviceId"]
-          deviceName       = [string]$reader["DeviceSName"]
-          direction        = [string]$reader["Direction"]
-          verificationMode = [string]$reader["VerificationMode"]
-          source           = "etimetracklite-parallel"
+        if ($DbType -eq "mssql") {
+          $cmd.CommandText = "SELECT TOP 200 * FROM [$TableName] WHERE [$idCol] > @lastId ORDER BY [$idCol] ASC"
+          $p = $cmd.Parameters.Add("@lastId", [System.Data.SqlDbType]::BigInt)
+          $p.Value = $lastId
+        } else {
+          $cmd.CommandText = "SELECT * FROM \`$TableName\` WHERE \`$idCol\` > ? ORDER BY \`$idCol\` ASC LIMIT 200"
+          $p = $cmd.Parameters.Add("@lastId", [System.Data.Odbc.OdbcType]::BigInt)
+          $p.Value = $lastId
         }
-      }
-      $reader.Close()
-      $conn.Close()
-
-      if ($batch.Count -gt 0) {
-        $payload = @{ punches = $batch } | ConvertTo-Json -Depth 5 -Compress
-        $headers = @{
-          "Content-Type" = "application/json"
-          "x-api-key"    = $ApiKey
-        }
-        $resp = Invoke-RestMethod -Uri $PortalEndpoint -Method Post -Headers $headers -Body $payload -TimeoutSec 30
-        Set-Content -Path $CursorFile -Value ([string]$maxId)
-        Write-SyncLog "Synced $($batch.Count) punch(es): inserted=$($resp.inserted), dup=$($resp.duplicatesSkipped), cursor=$maxId"
       }
     } else {
-      $connStr = "Driver={MySQL ODBC 8.0 Unicode Driver};Server=$SqlServer;Database=$DatabaseName;User=$SqlUsername;Password=$SqlPassword;Option=3;"
-      $conn = New-Object System.Data.Odbc.OdbcConnection($connStr)
-      $conn.Open()
-      $cmd = $conn.CreateCommand()
-      $cmd.CommandText = "SELECT DeviceLogId, EmployeeCode, IFNULL(EmployeeName, '') AS EmployeeName, DATE_FORMAT(LogDate, '%Y-%m-%d %H:%i:%s') AS LogDate, IFNULL(DeviceId, '') AS DeviceId, IFNULL(DeviceSName, '') AS DeviceSName, IFNULL(Direction, 'auto') AS Direction, COALESCE(VerificationMode, C1, 'Face') AS VerificationMode FROM \`$TableName\` WHERE DeviceLogId > ? ORDER BY DeviceLogId ASC LIMIT 200"
-      $param = $cmd.Parameters.Add("@lastId", [System.Data.Odbc.OdbcType]::BigInt)
-      $param.Value = $lastId
-      $reader = $cmd.ExecuteReader()
-      $batch = @()
-      $maxId = $lastId
-      while ($reader.Read()) {
-        $rowId = [long]$reader["DeviceLogId"]
-        if ($rowId -gt $maxId) { $maxId = $rowId }
+      if ($lastTs -eq "2000-01-01 00:00:00") {
+        $usedInitialDesc = $true
+        $cmd.CommandText = if ($DbType -eq "mssql") {
+          "SELECT TOP 200 * FROM [$TableName] ORDER BY [$dateCol] DESC"
+        } else {
+          "SELECT * FROM \`$TableName\` ORDER BY \`$dateCol\` DESC LIMIT 200"
+        }
+      } else {
+        if ($DbType -eq "mssql") {
+          $cmd.CommandText = "SELECT TOP 200 * FROM [$TableName] WHERE [$dateCol] >= @lastTs ORDER BY [$dateCol] ASC"
+          $p = $cmd.Parameters.Add("@lastTs", [System.Data.SqlDbType]::DateTime)
+          $p.Value = [datetime]::Parse($lastTs)
+        } else {
+          $cmd.CommandText = "SELECT * FROM \`$TableName\` WHERE \`$dateCol\` >= ? ORDER BY \`$dateCol\` ASC LIMIT 200"
+          $p = $cmd.Parameters.Add("@lastTs", [System.Data.Odbc.OdbcType]::VarChar, 32)
+          $p.Value = $lastTs
+        }
+      }
+    }
+
+    $reader = $cmd.ExecuteReader()
+    $batch = @()
+    $maxId = $lastId
+    $maxTs = $lastTs
+
+    while ($reader.Read()) {
+      $rowIdStr = if ($idCol) { Get-RowCol $reader @($idCol) } else { "" }
+      if ($rowIdStr -match '^\\d+$') {
+        $rowNum = [long]$rowIdStr
+        if ($rowNum -gt $maxId) { $maxId = $rowNum }
+      }
+
+      $code    = Get-RowCol $reader @("EmployeeCode","UserId","EmpCode","EnrollNumber","PIN","emp_code")
+      $eName   = Get-RowCol $reader @("EmployeeName","EmpName","Name","UserName")
+      $logDate = Get-RowDateStr $reader @("LogDate","PunchDateTime","AttTime","DateTime","LogTime")
+      $devId   = Get-RowCol $reader @("DeviceId","SerialNumber","DeviceSN","SN","TerminalID")
+      $devName = Get-RowCol $reader @("DeviceSName","DeviceName","TerminalName")
+      $dirVal  = Get-RowCol $reader @("Direction","C2","InOutMode") "auto"
+      $vMode   = Get-RowCol $reader @("VerificationMode","VerifyMode","C1","AttType") "Face"
+
+      if ($logDate -and ($logDate -gt $maxTs)) { $maxTs = $logDate }
+
+      if ($code -and $logDate) {
+        $rawKey = if ($rowIdStr) { $rowIdStr } else { "$code|$logDate" }
         $batch += @{
-          rawLogId         = [string]$rowId
-          employeeCode     = [string]$reader["EmployeeCode"]
-          employeeName     = [string]$reader["EmployeeName"]
-          logDate          = [string]$reader["LogDate"]
-          deviceId         = [string]$reader["DeviceId"]
-          deviceName       = [string]$reader["DeviceSName"]
-          direction        = [string]$reader["Direction"]
-          verificationMode = [string]$reader["VerificationMode"]
+          rawLogId         = $rawKey
+          employeeCode     = $code
+          employeeName     = $eName
+          logDate          = $logDate
+          deviceId         = $devId
+          deviceName       = $devName
+          direction        = $dirVal
+          verificationMode = $vMode
           source           = "etimetracklite-parallel"
         }
       }
-      $reader.Close()
-      $conn.Close()
+    }
+    $reader.Close()
+    $conn.Close()
+    $conn = $null
 
-      if ($batch.Count -gt 0) {
-        $payload = @{ punches = $batch } | ConvertTo-Json -Depth 5 -Compress
-        $headers = @{
-          "Content-Type" = "application/json"
-          "x-api-key"    = $ApiKey
-        }
-        $resp = Invoke-RestMethod -Uri $PortalEndpoint -Method Post -Headers $headers -Body $payload -TimeoutSec 30
-        Set-Content -Path $CursorFile -Value ([string]$maxId)
-        Write-SyncLog "Synced $($batch.Count) MySQL punch(es): inserted=$($resp.inserted), dup=$($resp.duplicatesSkipped), cursor=$maxId"
+    if ($usedInitialDesc -and $batch.Count -gt 1) {
+      [Array]::Reverse($batch)
+    }
+
+    if ($batch.Count -gt 0) {
+      $payload = @{ punches = $batch } | ConvertTo-Json -Depth 5 -Compress
+      $headers = @{
+        "Content-Type" = "application/json"
+        "x-api-key"    = $ApiKey
       }
+      $resp = Invoke-RestMethod -Uri $PortalEndpoint -Method Post -Headers $headers -Body $payload -TimeoutSec 30
+      if ($idCol) {
+        Set-Content -Path $CursorFile -Value ([string]$maxId)
+        Write-SyncLog "Synced $($batch.Count) scan(s): inserted=$($resp.inserted), dup=$($resp.duplicatesSkipped), cursorId=$maxId"
+      } else {
+        Set-Content -Path $TsCursorFile -Value ([string]$maxTs)
+        Write-SyncLog "Synced $($batch.Count) scan(s): inserted=$($resp.inserted), dup=$($resp.duplicatesSkipped), cursorTs=$maxTs"
+      }
+      $loggedConnectedOnce = $true
+    } elseif (-not $loggedConnectedOnce) {
+      Write-SyncLog "Connected cleanly to '$DatabaseName.$TableName' (0 new scans yet; polling every $($PollSeconds)s)"
+      $loggedConnectedOnce = $true
     }
   } catch {
-    Write-SyncLog "ERROR: $($_.Exception.Message)"
+    if ($conn) {
+      try { $conn.Close() } catch {}
+    }
+    $detail = ""
+    if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $detail = " | $($_.ErrorDetails.Message)" }
+    Write-SyncLog "ERROR: $($_.Exception.Message)$detail"
   }
 
   Start-Sleep -Seconds $PollSeconds
@@ -828,10 +833,13 @@ export function buildWindowsBackgroundInstallerBat(params: {
 }): string {
   const ps1Source = buildWindowsSyncAgentPs1(params);
   const b64 = Buffer.from(ps1Source, "utf8").toString("base64");
-  const isMdb = params.cfg.parallelDbType === "msaccess";
-  const psExe = isMdb
-    ? "%SystemRoot%\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe"
-    : "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+  // Wrap Base64 at 76 chars per line so cmd.exe never hits the 8,191-char command line limit
+  const wrappedB64 = (b64.match(/.{1,76}/g) ?? [b64]).join("\r\n");
+  const sqlUser = (params.cfg.sqlUsername || "sa").replace(/"/g, "");
+  const psExe = "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+  const credStep = params.cfg.useWindowsAuth
+    ? `if exist "%SYNC_DIR%\\db.secret" del /f /q "%SYNC_DIR%\\db.secret"\r\necho 1>"%SYNC_DIR%\\use_win_auth.flag"\r\necho [INFO] Configured for Windows Authentication.`
+    : `powershell -NoProfile -ExecutionPolicy Bypass -Command "$p = Read-Host 'Enter SQL password for ${sqlUser} (press Enter for Windows Auth)' -AsSecureString; $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($p)); if ([string]::IsNullOrWhiteSpace($plain)) { Remove-Item '%SYNC_DIR%\\db.secret' -ErrorAction SilentlyContinue; Set-Content '%SYNC_DIR%\\use_win_auth.flag' '1' } else { Remove-Item '%SYNC_DIR%\\use_win_auth.flag' -ErrorAction SilentlyContinue; Set-Content '%SYNC_DIR%\\db.secret' $plain -NoNewline }"`;
 
   return `@echo off
 setlocal
@@ -851,9 +859,11 @@ if %errorlevel% neq 0 (
 set "SYNC_DIR=%ProgramData%\\DroxcareBiometricSync"
 if not exist "%SYNC_DIR%" mkdir "%SYNC_DIR%"
 
-powershell -NoProfile -Command "$b64='${b64}'; [System.IO.File]::WriteAllBytes('%SYNC_DIR%\\droxcare-essl-sync.ps1', [System.Convert]::FromBase64String($b64))"
+${credStep}
+
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$raw=Get-Content -LiteralPath '%~f0' -Raw; $m='::PS1_'+'BASE64_BEGIN'; $b64=($raw -split $m,2)[1] -replace '\\s+',''; [System.IO.File]::WriteAllBytes('%SYNC_DIR%\\droxcare-essl-sync.ps1', [System.Convert]::FromBase64String($b64))"
 if %errorlevel% neq 0 (
-  echo [ERROR] Failed to write sync script.
+  echo [ERROR] Failed to extract sync script.
   pause
   exit /b 1
 )
@@ -871,5 +881,9 @@ echo [SUCCESS] DroxcareEsslSync is now running silently in the background!
 echo You do NOT need to keep any terminal window open.
 echo Logs: %SYNC_DIR%\\sync.log
 pause
+exit /b 0
+
+::PS1_BASE64_BEGIN
+${wrappedB64}
 `;
 }

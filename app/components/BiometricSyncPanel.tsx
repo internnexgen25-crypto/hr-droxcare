@@ -66,7 +66,7 @@ export default function BiometricSyncPanel({
 
   const fetchConfig = useCallback(async () => {
     try {
-      const res = await fetch("/api/biometric/config");
+      const res = await fetch("/api/biometric/config", { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
         setConfig(data.config ?? null);
@@ -84,7 +84,7 @@ export default function BiometricSyncPanel({
       else if (filterMode === "month" && selectedMonth) params.set("monthLabel", selectedMonth);
       if (searchQuery.trim()) params.set("search", searchQuery.trim());
 
-      const res = await fetch(`/api/biometric/logs?${params.toString()}`);
+      const res = await fetch(`/api/biometric/logs?${params.toString()}`, { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
         const nextTodayCount = Number(data.todayScansCount ?? 0);
@@ -152,11 +152,11 @@ export default function BiometricSyncPanel({
         body: JSON.stringify({
           enabled: config.enabled,
           parallelDbType: config.parallelDbType,
-          mdbFilePath: config.mdbFilePath,
           serverName: config.serverName,
           databaseName: config.databaseName,
           tableName: config.tableName,
           sqlUsername: config.sqlUsername,
+          useWindowsAuth: Boolean(config.useWindowsAuth),
           pollIntervalSeconds: config.pollIntervalSeconds,
           allowedDeviceSerials: config.allowedDeviceSerials ?? "",
           regenerateSecret,
@@ -276,6 +276,11 @@ export default function BiometricSyncPanel({
               <span className="px-2.5 py-1 rounded-full bg-[#FFF4EE] border border-[#FFAC80]/50 text-[#B83D00] text-xs font-semibold">
                 Rule: Log Every Scan · Mark Attendance on 1st Face Only
               </span>
+              {config?.lastSyncAt && (
+                <span className="px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-medium">
+                  Last Synced: {new Date(config.lastSyncAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} ({config.totalPunchesSynced ?? 0} total)
+                </span>
+              )}
             </div>
             <h3 className="text-lg font-bold text-gray-900 mt-2">
               Daily Attendance Log &amp; eTimeTrackLite Parallel Export
@@ -328,22 +333,22 @@ export default function BiometricSyncPanel({
               <div className="xl:col-span-7 space-y-4">
                 <div className="rounded-xl bg-[#FFF4EE]/70 border border-[#FFAC80]/60 p-4">
                   <h4 className="text-sm font-bold text-[#B83D00]">
-                    Step 1 — Choose eTimeTrackLite Database Mode (Vercel Sync Bridge)
+                    Step 1 — Enter These Settings in eTimeTrackLite &rarr; Parallel Database Export
                   </h4>
                   <p className="text-xs text-slate-600 mt-1">
-                    Your portal runs on Vercel and receives punches from your office Windows PC via our lightweight Sync Agent.{" "}
-                    <strong>No SQL Server Express?</strong> Choose <strong>MS Access (.mdb — Built-in)</strong> so the agent reads eTimeTrackLite&apos;s own database directly!
+                    Open <strong>eTimeTrackLite</strong> on your office Windows PC &rarr;{" "}
+                    <strong>Utilities / Admin &rarr; Parallel Database Export</strong>, run the SQL setup script once, and fill in these exact fields:
                   </p>
 
                   <form onSubmit={(e) => handleSaveConfig(e, false)} className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    <div className={config.parallelDbType === "msaccess" ? "sm:col-span-2" : ""}>
+                    <div>
                       <label className="block font-semibold text-gray-700 mb-1">Database Type</label>
                       <select
                         value={config.parallelDbType}
                         onChange={(e) =>
                           setConfig({
                             ...config,
-                            parallelDbType: e.target.value as "mssql" | "mysql" | "msaccess",
+                            parallelDbType: e.target.value as "mssql" | "mysql",
                             serverName:
                               e.target.value === "mysql" && config.serverName.includes("SQLEXPRESS")
                                 ? "localhost"
@@ -354,91 +359,72 @@ export default function BiometricSyncPanel({
                         }
                         className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white"
                       >
-                        <option value="msaccess">MS Access — eTimeTrackLite Built-in .mdb (No SQL Express Needed)</option>
-                        <option value="mssql">MS SQL Server (Parallel Database Export)</option>
-                        <option value="mysql">MySQL Server (Parallel Database Export)</option>
+                        <option value="mssql">MS SQL Server (Recommended on Windows)</option>
+                        <option value="mysql">MySQL Server</option>
                       </select>
                     </div>
-
-                    {config.parallelDbType === "msaccess" ? (
-                      <>
-                        <div className="sm:col-span-2">
-                          <label className="block font-semibold text-gray-700 mb-1">
-                            eTimeTrackLite .mdb File Path <span className="font-normal text-gray-500">(auto-detected if found in standard eSSL folders)</span>
-                          </label>
+                    <div>
+                      <label className="block font-semibold text-gray-700 mb-1">Server Name / Host</label>
+                      <input
+                        type="text"
+                        value={config.serverName}
+                        onChange={(e) => setConfig({ ...config, serverName: e.target.value })}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-gray-700 mb-1">Database Name</label>
+                      <input
+                        type="text"
+                        value={config.databaseName}
+                        onChange={(e) => setConfig({ ...config, databaseName: e.target.value })}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-gray-700 mb-1">Table Name</label>
+                      <input
+                        type="text"
+                        value={config.tableName}
+                        onChange={(e) => setConfig({ ...config, tableName: e.target.value })}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-gray-700 mb-1">SQL Login Username</label>
+                      <input
+                        type="text"
+                        value={config.sqlUsername}
+                        disabled={Boolean(config.useWindowsAuth && config.parallelDbType === "mssql")}
+                        onChange={(e) => setConfig({ ...config, sqlUsername: e.target.value })}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-gray-700 mb-1">Sync Interval (Seconds)</label>
+                      <input
+                        type="number"
+                        min={3}
+                        max={3600}
+                        value={config.pollIntervalSeconds}
+                        onChange={(e) =>
+                          setConfig({ ...config, pollIntervalSeconds: Number(e.target.value) || 5 })
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white"
+                      />
+                    </div>
+                    {config.parallelDbType === "mssql" && (
+                      <div className="sm:col-span-2">
+                        <label className="inline-flex items-center gap-2 font-semibold text-gray-700 cursor-pointer select-none">
                           <input
-                            type="text"
-                            value={config.mdbFilePath || "C:\\Program Files (x86)\\essl\\eTimeTrackLite\\eTimeTrackLite1.mdb"}
-                            onChange={(e) => setConfig({ ...config, mdbFilePath: e.target.value })}
-                            className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white"
+                            type="checkbox"
+                            checked={Boolean(config.useWindowsAuth)}
+                            onChange={(e) => setConfig({ ...config, useWindowsAuth: e.target.checked })}
+                            className="rounded border-gray-300 text-[#FF5800] focus:ring-[#FF5800]"
                           />
-                        </div>
-                        <div>
-                          <label className="block font-semibold text-gray-700 mb-1">Sync Interval (Seconds)</label>
-                          <input
-                            type="number"
-                            min={3}
-                            max={3600}
-                            value={config.pollIntervalSeconds}
-                            onChange={(e) =>
-                              setConfig({ ...config, pollIntervalSeconds: Number(e.target.value) || 5 })
-                            }
-                            className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white"
-                          />
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <div>
-                          <label className="block font-semibold text-gray-700 mb-1">Server Name / Host</label>
-                          <input
-                            type="text"
-                            value={config.serverName}
-                            onChange={(e) => setConfig({ ...config, serverName: e.target.value })}
-                            className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block font-semibold text-gray-700 mb-1">Database Name</label>
-                          <input
-                            type="text"
-                            value={config.databaseName}
-                            onChange={(e) => setConfig({ ...config, databaseName: e.target.value })}
-                            className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block font-semibold text-gray-700 mb-1">Table Name</label>
-                          <input
-                            type="text"
-                            value={config.tableName}
-                            onChange={(e) => setConfig({ ...config, tableName: e.target.value })}
-                            className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block font-semibold text-gray-700 mb-1">SQL Login Username</label>
-                          <input
-                            type="text"
-                            value={config.sqlUsername}
-                            onChange={(e) => setConfig({ ...config, sqlUsername: e.target.value })}
-                            className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block font-semibold text-gray-700 mb-1">Sync Interval (Seconds)</label>
-                          <input
-                            type="number"
-                            min={3}
-                            max={3600}
-                            value={config.pollIntervalSeconds}
-                            onChange={(e) =>
-                              setConfig({ ...config, pollIntervalSeconds: Number(e.target.value) || 5 })
-                            }
-                            className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white"
-                          />
-                        </div>
-                      </>
+                          <span>Use Windows Authentication (Integrated Security — no SQL password needed)</span>
+                        </label>
+                      </div>
                     )}
 
                     <div className="sm:col-span-2">
@@ -462,16 +448,14 @@ export default function BiometricSyncPanel({
                       >
                         {savingConfig ? "Saving..." : "Save Connection Details"}
                       </button>
-                      {config.parallelDbType !== "msaccess" && (
-                        <a
-                          href={`/api/biometric/agent?format=${
-                            config.parallelDbType === "mysql" ? "sql-mysql" : "sql-mssql"
-                          }`}
-                          className="px-3.5 py-2 rounded-lg bg-white border border-gray-300 hover:bg-gray-50 text-gray-800 font-semibold text-xs"
-                        >
-                          Download SQL Setup Script (.sql)
-                        </a>
-                      )}
+                      <a
+                        href={`/api/biometric/agent?format=${
+                          config.parallelDbType === "mysql" ? "sql-mysql" : "sql-mssql"
+                        }`}
+                        className="px-3.5 py-2 rounded-lg bg-white border border-gray-300 hover:bg-gray-50 text-gray-800 font-semibold text-xs"
+                      >
+                        Download SQL Setup Script (.sql)
+                      </a>
                       <a
                         href="/api/biometric/agent?format=ps1"
                         className="px-3.5 py-2 rounded-lg bg-[#121214] hover:bg-slate-800 text-white font-semibold text-xs"
@@ -580,7 +564,7 @@ export default function BiometricSyncPanel({
                       <div className="text-emerald-400 font-bold mb-1"># Office PC eTimeTrackLite Sync (No Terminal Needed):</div>
                       <div className="text-slate-200 mb-2">Right-click install-essl-background-sync.bat &rarr; Run as administrator (once). Auto-starts silently with Windows!</div>
                       <div className="text-slate-400 mb-1"># Or run manually in terminal for live testing:</div>
-                      {config.parallelDbType !== "msaccess" && (
+                      {!config.useWindowsAuth && (
                         <div>$env:ETIMETRACK_SQL_PASSWORD=&quot;YourSqlPassword&quot;</div>
                       )}
                       <div>powershell -ExecutionPolicy Bypass -File .\droxcare-essl-sync.ps1</div>

@@ -957,33 +957,52 @@ console.log("[PASS] leave quota & exhaustion capping tests");
   );
   console.log("[PASS] offer-sign onboarding credentials & signup bypass tests");
 
-  // 26. MS Access (.mdb) no-SQL-Express eTimeTrackLite Windows Sync Agent script generation
+  // 26. Parallel Database Export (MS SQL & MySQL) eTimeTrackLite Windows Sync Agent script generation
   const bioSrv = loadTsModule("lib/biometricSyncServer.ts");
-  const ps1Mdb = bioSrv.buildWindowsSyncAgentPs1({
+  const ps1Mssql = bioSrv.buildWindowsSyncAgentPs1({
     portalBaseUrl: "https://hrdroxcare.vercel.app",
     cfg: {
       enabled: true,
       syncSecret: "dxc_bio_testkey123",
-      parallelDbType: "msaccess",
-      mdbFilePath: "C:\\Program Files (x86)\\essl\\eTimeTrackLite\\eTimeTrackLite1.mdb",
+      parallelDbType: "mssql",
       serverName: "localhost\\SQLEXPRESS",
       databaseName: "eTimeTrackParallel",
       tableName: "ParallelLogs",
       sqlUsername: "sa",
-      pollIntervalSeconds: 30,
+      useWindowsAuth: false,
+      pollIntervalSeconds: 5,
+      firstInOnly: true,
+    },
+  });
+  const ps1Mysql = bioSrv.buildWindowsSyncAgentPs1({
+    portalBaseUrl: "https://hrdroxcare.vercel.app",
+    cfg: {
+      enabled: true,
+      syncSecret: "dxc_bio_testkey123",
+      parallelDbType: "mysql",
+      serverName: "localhost",
+      databaseName: "eTimeTrackParallel",
+      tableName: "ParallelLogs",
+      sqlUsername: "root",
+      pollIntervalSeconds: 5,
       firstInOnly: true,
     },
   });
   assert(
-    ps1Mdb.includes('$DbType         = "msaccess"') &&
-      ps1Mdb.includes("Microsoft.Jet.OLEDB.4.0") &&
-      ps1Mdb.includes("SysWOW64") &&
-      ps1Mdb.includes("https://hrdroxcare.vercel.app/api/biometric/punch"),
-    "Expected generated PowerShell sync agent to support MS Access .mdb without SQL Express"
+    ps1Mssql.includes('$DbType         = "mssql"') &&
+      ps1Mssql.includes("System.Data.SqlClient.SqlConnection") &&
+      ps1Mssql.includes("Get-RowCol") &&
+      ps1Mssql.includes("db.secret") &&
+      ps1Mssql.includes("use_win_auth.flag") &&
+      !ps1Mssql.includes("Jet.OLEDB") &&
+      ps1Mysql.includes('$DbType         = "mysql"') &&
+      ps1Mysql.includes("MySQL ODBC") &&
+      ps1Mssql.includes("https://hrdroxcare.vercel.app/api/biometric/punch"),
+    "Expected generated PowerShell sync agent to support MS SQL Server and MySQL Parallel Database Export only"
   );
-  console.log("[PASS] MS Access .mdb zero-SQL sync agent generation tests");
+  console.log("[PASS] Parallel DB Export (MS SQL & MySQL) sync agent generation tests");
 
-  // 27. Role-scoped biometric logs & silent Task Scheduler background installer tests
+  // 27. Role-scoped biometric logs & wrapped silent Task Scheduler background installer tests
   assert(
     bioSrv.punchBelongsToUser(
       { userId: "u-1", employeeCode: "32", employeeName: "RAHUL" },
@@ -1000,24 +1019,29 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     cfg: {
       enabled: true,
       syncSecret: "dxc_bio_testkey123",
-      parallelDbType: "msaccess",
-      mdbFilePath: "C:\\Program Files (x86)\\essl\\eTimeTrackLite\\eTimeTrackLite1.mdb",
+      parallelDbType: "mssql",
       serverName: "localhost\\SQLEXPRESS",
       databaseName: "eTimeTrackParallel",
       tableName: "ParallelLogs",
       sqlUsername: "sa",
-      pollIntervalSeconds: 30,
+      useWindowsAuth: false,
+      pollIntervalSeconds: 5,
       firstInOnly: true,
     },
   });
+  const batMaxLineLen = Math.max(...batInstaller.split(/\r?\n/).map((l) => l.length));
+  const batExtractedPs1 = Buffer.from(batInstaller.split("::PS1_BASE64_BEGIN")[1].replace(/\s+/g, ""), "base64").toString("utf8");
   const bioLogsRouteSrc = fs.readFileSync(path.join(process.cwd(), "app", "api", "biometric", "logs", "route.ts"), "utf8");
   assert(
     batInstaller.includes("schtasks /Create") &&
       batInstaller.includes("-WindowStyle Hidden") &&
-      batInstaller.includes("SysWOW64") &&
+      batInstaller.includes("::PS1_BASE64_BEGIN") &&
+      batInstaller.includes("db.secret") &&
+      batExtractedPs1 === ps1Mssql &&
+      batMaxLineLen < 1000 &&
       bioLogsRouteSrc.includes("requireAuth(req)") &&
       bioLogsRouteSrc.includes("onlyForUser"),
-    "Expected silent background Task Scheduler installer and employee-scoped GET /api/biometric/logs"
+    `Expected wrapped silent background installer (max line ${batMaxLineLen} < 1000) and employee-scoped GET /api/biometric/logs`
   );
   console.log("[PASS] role-scoped biometric logs & silent background installer tests");
 

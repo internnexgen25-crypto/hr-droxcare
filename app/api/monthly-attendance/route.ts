@@ -267,7 +267,8 @@ export async function GET(req: NextRequest) {
   try {
     const auth = await requireAuth(req);
     if (auth.error) return auth.error;
-    const docs = await getCollection("monthlyAttendance");
+    const fresh = new URL(req.url).searchParams.get("fresh") === "1";
+    const docs = await getCollection("monthlyAttendance", undefined, fresh);
     docs.sort((a, b) => {
       const ta = new Date("01 " + String((a as Record<string, unknown>).monthLabel ?? ""));
       const tb = new Date("01 " + String((b as Record<string, unknown>).monthLabel ?? ""));

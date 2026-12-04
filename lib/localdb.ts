@@ -168,13 +168,14 @@ function buildCollectionArray<T extends DocData>(entry: CollectionEntry): Array<
 /** Return all documents in a collection, sorted by a field (desc if prefixed with "-") */
 export async function getCollection<T extends DocData>(
   collectionName: string,
-  orderByField?: string
+  orderByField?: string,
+  forceRefresh = false
 ): Promise<Array<T & { id: string }>> {
   const state = getCacheState();
   const entry = getOrCreateCollectionEntry(state, collectionName);
   const now = Date.now();
 
-  if (entry.fullFetchedAt > 0 && now - entry.fullFetchedAt < COLLECTION_TTL_MS) {
+  if (!forceRefresh && entry.fullFetchedAt > 0 && now - entry.fullFetchedAt < COLLECTION_TTL_MS) {
     return sortDocs(buildCollectionArray<T>(entry), orderByField);
   }
 
@@ -245,7 +246,8 @@ export async function queryCollection<T extends DocData>(
 /** Get a single document by ID */
 export async function getDoc<T extends DocData>(
   collectionName: string,
-  id: string
+  id: string,
+  forceRefresh = false
 ): Promise<(T & { id: string }) | null> {
   const state = getCacheState();
   const entry = getOrCreateCollectionEntry(state, collectionName);
@@ -255,7 +257,7 @@ export async function getDoc<T extends DocData>(
   const docFetchedAt = entry.docFetchedAt.get(id) ?? 0;
   const isDocFresh = docFetchedAt > 0 && now - docFetchedAt < DOC_TTL_MS;
 
-  if (isCollectionFresh || isDocFresh) {
+  if (!forceRefresh && (isCollectionFresh || isDocFresh)) {
     const cached = entry.docs.get(id);
     return cached ? ({ id, ...clonePlain(cached) } as T & { id: string }) : null;
   }

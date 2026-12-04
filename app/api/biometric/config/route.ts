@@ -28,16 +28,15 @@ export async function POST(req: NextRequest) {
     const config = await saveBiometricConfig({
       enabled: typeof body?.enabled === "boolean" ? body.enabled : undefined,
       parallelDbType:
-        body?.parallelDbType === "mysql" ||
-        body?.parallelDbType === "mssql" ||
-        body?.parallelDbType === "msaccess"
+        body?.parallelDbType === "mysql" || body?.parallelDbType === "mssql"
           ? body.parallelDbType
           : undefined,
-      mdbFilePath: typeof body?.mdbFilePath === "string" ? body.mdbFilePath : undefined,
       serverName: typeof body?.serverName === "string" ? body.serverName : undefined,
       databaseName: typeof body?.databaseName === "string" ? body.databaseName : undefined,
       tableName: typeof body?.tableName === "string" ? body.tableName : undefined,
       sqlUsername: typeof body?.sqlUsername === "string" ? body.sqlUsername : undefined,
+      useWindowsAuth:
+        typeof body?.useWindowsAuth === "boolean" ? body.useWindowsAuth : undefined,
       pollIntervalSeconds:
         typeof body?.pollIntervalSeconds === "number" ? body.pollIntervalSeconds : undefined,
       allowedDeviceSerials:

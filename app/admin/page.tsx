@@ -891,7 +891,7 @@ export default function AdminPage() {
   // ─── Fetch monthly attendance (persisted) ────────────────────────────────
   const fetchMonthlyAttendance = useCallback(async () => {
     try {
-      const res = await fetch("/api/monthly-attendance");
+      const res = await fetch("/api/monthly-attendance?fresh=1", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       const months: MonthlyAttendanceData[] = (data.months ?? []).map(
