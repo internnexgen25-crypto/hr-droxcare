@@ -8545,14 +8545,21 @@ export default function AdminPage() {
                             }),
                           });
 
+                          const data = await res.json().catch(() => ({}));
                           if (res.ok) {
+                            const empNameLabel = reimbursementEmp.employeeName;
                             setReimbursementEmp(null);
                             setReimbursementAmount(0);
                             setReimbursementReason("");
                             await fetchPayslipGroups();
+                            setPayslipEmailMsg({
+                              type: data.emailSent ? "success" : "error",
+                              text: data.emailSent
+                                ? `Reimbursement applied for ${empNameLabel} and notification email sent to ${data.emailRecipient || "employee"}.`
+                                : `Reimbursement applied for ${empNameLabel}, but email failed: ${data.emailError || "SMTP not sent"}.`,
+                            });
                           } else {
-                            const err = await res.json();
-                            alert(err.error || "Failed to save reimbursement");
+                            alert(data.error || "Failed to save reimbursement");
                           }
                         } catch {
                           alert("An error occurred while saving reimbursement");
@@ -8629,9 +8636,16 @@ export default function AdminPage() {
                                       deductions: nextDeductions,
                                     }),
                                   });
+                                  const data = await res.json().catch(() => ({}));
                                   if (res.ok) {
                                     await fetchEmployees();
                                     await fetchPayslipGroups();
+                                    setPayslipEmailMsg({
+                                      type: data.emailSent ? "success" : "error",
+                                      text: data.emailSent
+                                        ? `Deduction removed for ${matchedUser.name} and notification email sent to ${data.emailRecipient || matchedUser.email}.`
+                                        : `Deduction removed for ${matchedUser.name}, but email failed: ${data.emailError || "SMTP not sent"}.`,
+                                    });
                                   }
                                 } finally {
                                   setIsUpdatingDeductions(false);
@@ -8756,15 +8770,21 @@ export default function AdminPage() {
                             }),
                           });
 
+                          const data = await res.json().catch(() => ({}));
                           if (res.ok) {
                             setDeductionEmp(null);
                             setDeductionAmount(0);
                             setDeductionReason("");
                             await fetchEmployees();
                             await fetchPayslipGroups();
+                            setPayslipEmailMsg({
+                              type: data.emailSent ? "success" : "error",
+                              text: data.emailSent
+                                ? `Deduction applied for ${matchedUser.name} and notification email sent to ${data.emailRecipient || matchedUser.email}.`
+                                : `Deduction applied for ${matchedUser.name}, but email failed: ${data.emailError || "SMTP not sent"}.`,
+                            });
                           } else {
-                            const err = await res.json();
-                            alert(err.error || "Failed to apply deduction");
+                            alert(data.error || "Failed to apply deduction");
                           }
                         } catch (err) {
                           alert("An error occurred while applying deduction");
@@ -8922,12 +8942,21 @@ export default function AdminPage() {
                           }),
                         });
 
+                        const data = await res.json().catch(() => ({}));
                         if (res.ok) {
+                          const empLabel = editingPayslip.employeeName;
                           setEditingPayslip(null);
                           await fetchPayslipGroups();
+                          if (data.emailRecipient || data.emailError) {
+                            setPayslipEmailMsg({
+                              type: data.emailSent ? "success" : "error",
+                              text: data.emailSent
+                                ? `Payslip updated for ${empLabel} and notification email sent to ${data.emailRecipient}.`
+                                : `Payslip updated for ${empLabel}, but email failed: ${data.emailError}.`,
+                            });
+                          }
                         } else {
-                          const err = await res.json();
-                          alert(err.error || "Failed to save override");
+                          alert(data.error || "Failed to save override");
                         }
                       } catch (err) {
                         alert("An error occurred while saving");
@@ -9099,14 +9128,20 @@ export default function AdminPage() {
                                 }),
                               });
 
+                              const data = await res.json().catch(() => ({}));
                               if (res.ok) {
                                 setSalaryIncreaseEmp(null);
                                 setSalaryIncreasePercent(0);
                                 await fetchEmployees();
                                 await fetchPayslipGroups();
+                                setPayslipEmailMsg({
+                                  type: data.emailSent ? "success" : "error",
+                                  text: data.emailSent
+                                    ? `Salary increment applied for ${matchedUser.name} and notification email sent to ${data.emailRecipient || matchedUser.email}.`
+                                    : `Salary increment applied for ${matchedUser.name}, but email failed: ${data.emailError || "SMTP not sent"}.`,
+                                });
                               } else {
-                                const err = await res.json();
-                                alert(err.error || "Failed to update salary");
+                                alert(data.error || "Failed to update salary");
                               }
                             } catch {
                               alert("An error occurred while updating salary");

@@ -596,6 +596,54 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected 16 Nov ex-employee to remain eligible for Nov 2026 and be excluded from Dec 2026"
   );
   console.log("[PASS] Profile Settings password change & Nov 16 ex-employee exclusion tests");
+
+  // 21. Salary Increment / Deduction / Reimbursement immediate email payload tests
+  const incPayload = es.buildSalaryAdjustmentEmailPayload({
+    kind: "increment",
+    employeeName: "DHARAM MEHRA",
+    employeeEmail: "dharam.unvexgem8@gmail.com",
+    previousTotal: 57200,
+    newTotal: 60200,
+    delta: 3000,
+    newComponents: { basic: 30100, hra: 24080, other: 6020 },
+    actorName: "HR Admin",
+  });
+  assert(
+    incPayload.subject.includes("+₹3,000") &&
+      incPayload.html.includes("INCREMENT APPROVED") &&
+      incPayload.html.includes("60,200") &&
+      incPayload.html.includes("cid:droxcare-logo"),
+    "Expected branded increment email payload with delta and revised package"
+  );
+
+  const dedPayload = es.buildSalaryAdjustmentEmailPayload({
+    kind: "deduction",
+    employeeName: "Test Emp",
+    employeeEmail: "emp@example.com",
+    adjustmentItems: [{ amount: 1500, reason: "Asset damage" }],
+    activeTotalDeductions: 1500,
+  });
+  assert(
+    dedPayload.subject.includes("₹1,500") &&
+      dedPayload.html.includes("DEDUCTION APPLIED") &&
+      dedPayload.html.includes("Asset damage"),
+    "Expected branded deduction email payload with amount and reason"
+  );
+
+  const reimbPayload = es.buildSalaryAdjustmentEmailPayload({
+    kind: "reimbursement",
+    employeeName: "Test Emp",
+    employeeEmail: "emp@example.com",
+    monthLabel: "Nov 2026",
+    adjustmentItems: [{ amount: 2000, reason: "Travel" }],
+  });
+  assert(
+    reimbPayload.subject.includes("+₹2,000") &&
+      reimbPayload.html.includes("REIMBURSEMENT ADDED") &&
+      reimbPayload.html.includes("Nov 2026"),
+    "Expected branded reimbursement email payload"
+  );
+  console.log("[PASS] salary increment/deduction/reimbursement email payload tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

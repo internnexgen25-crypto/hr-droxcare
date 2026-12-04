@@ -5,6 +5,8 @@ import { ensurePayslipsForAllEmployees, recalculatePayslipsForEmployee } from "@
 import { requireAdmin, requireAuth } from "@/lib/authServer";
 import { hashPassword } from "@/lib/password";
 import { syncScheduledResignations } from "@/lib/resignationService";
+import { sendSalaryAdjustmentEmail } from "@/lib/emailService";
+import { recordAuditLog } from "@/lib/auditLogger";
 import {
   isDirectPayslipEmployee,
   resolveSalaryConfig,
@@ -337,6 +339,17 @@ export async function PATCH(req: NextRequest) {
       updates.photoUrl = normalizedPhoto;
     }
 
+    const existingSalaryCfg = resolveSalaryConfig(existingUser);
+    const previousSalaryTotal = Math.round(
+      existingSalaryCfg.basic + existingSalaryCfg.hra + existingSalaryCfg.other
+    );
+    const existingDeductions = Array.isArray(existingUser.deductions)
+      ? existingUser.deductions.map((d) => ({
+          amount: Math.round(Number(d?.amount) || 0),
+          reason: String(d?.reason ?? ""),
+        }))
+      : [];
+
     if (Object.keys(updates).length === 0) {
       return NextResponse.json({ error: "Nothing to update." }, { status: 400 });
     }
@@ -365,7 +378,151 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({ message: "User updated successfully." }, { status: 200 });
+    // Immediate email + audit log for Salary Increments / Revisions and Deductions
+    const emailStatuses: { kind: string; success: boolean; sentTo?: string; error?: string }[] = [];
+    const todayIso = new Date().toISOString().split("T")[0];
+    const empCodeStr = existingUser.employeeCode || existingUser.empCode || "—";
+
+    const hasSalaryAdjustment =
+      (hasSalaryInput || hasBasicInput || hasHraInput || hasOtherInput) &&
+      updates.salary !== undefined &&
+      Math.round(Number(updates.salary)) !== previousSalaryTotal;
+
+    if (hasSalaryAdjustment) {
+      const nextTotal = Math.round(Number(updates.salary));
+      const kind = nextTotal > previousSalaryTotal ? "increment" : "salary_revision";
+      await recordAuditLog({
+        editorId: auth.user.id,
+        editorName: auth.user.name || "Administrator",
+        employeeCode: empCodeStr,
+        employeeName: existingUser.name || "Employee",
+        date: todayIso,
+        field: kind === "increment" ? "Salary Increment" : "Salary Revision",
+        fromState: `₹${previousSalaryTotal.toLocaleString("en-IN")}`,
+        toState: `₹${nextTotal.toLocaleString("en-IN")}`,
+        changeType: "summary",
+      });
+
+      const resMail = await sendSalaryAdjustmentEmail({
+        kind,
+        employeeName: existingUser.name || "Employee",
+        employeeEmail: existingUser.email || "",
+        employeeCode: empCodeStr,
+        designation: (updates.designation as string) ?? existingUser.designation,
+        department: (updates.department as string) ?? existingUser.department,
+        previousTotal: previousSalaryTotal,
+        newTotal: nextTotal,
+        delta: nextTotal - previousSalaryTotal,
+        previousComponents: {
+          basic: Math.round(existingSalaryCfg.basic),
+          hra: Math.round(existingSalaryCfg.hra),
+          other: Math.round(existingSalaryCfg.other),
+        },
+        newComponents: {
+          basic: Math.round(Number(updates.basicSalary ?? existingSalaryCfg.basic)),
+          hra: Math.round(Number(updates.hra ?? existingSalaryCfg.hra)),
+          other: Math.round(Number(updates.otherAllowances ?? existingSalaryCfg.other)),
+        },
+        actorName: auth.user.name || "HR Administration",
+        actorEmail: auth.user.email,
+        effectiveDate: todayIso,
+      });
+      emailStatuses.push({ kind, ...resMail });
+    }
+
+    if (deductions !== undefined && Array.isArray(deductions)) {
+      const nextDeductions = deductions.map((d: { amount?: unknown; reason?: unknown }) => ({
+        amount: Math.round(Number(d?.amount) || 0),
+        reason: String(d?.reason ?? "").trim(),
+      }));
+      const activeTotal = nextDeductions.reduce((s, d) => s + d.amount, 0);
+
+      // Compute added vs removed deduction rows preserving duplicate amounts/reasons cleanly
+      const poolPrev = [...existingDeductions];
+      const addedItems: { amount: number; reason: string }[] = [];
+      for (const item of nextDeductions) {
+        const idx = poolPrev.findIndex(
+          (p) => p.amount === item.amount && p.reason === item.reason
+        );
+        if (idx >= 0) {
+          poolPrev.splice(idx, 1);
+        } else {
+          addedItems.push(item);
+        }
+      }
+      const removedItems = poolPrev;
+
+      if (addedItems.length > 0) {
+        const addedSum = addedItems.reduce((s, d) => s + d.amount, 0);
+        await recordAuditLog({
+          editorId: auth.user.id,
+          editorName: auth.user.name || "Administrator",
+          employeeCode: empCodeStr,
+          employeeName: existingUser.name || "Employee",
+          date: todayIso,
+          field: "Payroll Deduction",
+          fromState: `₹${existingDeductions.reduce((s, d) => s + d.amount, 0).toLocaleString("en-IN")}`,
+          toState: `₹${activeTotal.toLocaleString("en-IN")} (+₹${addedSum.toLocaleString("en-IN")}: ${addedItems.map((i) => i.reason).join(", ")})`,
+          changeType: "summary",
+        });
+
+        const resMail = await sendSalaryAdjustmentEmail({
+          kind: "deduction",
+          employeeName: existingUser.name || "Employee",
+          employeeEmail: existingUser.email || "",
+          employeeCode: empCodeStr,
+          designation: (updates.designation as string) ?? existingUser.designation,
+          department: (updates.department as string) ?? existingUser.department,
+          adjustmentItems: addedItems,
+          activeTotalDeductions: activeTotal,
+          actorName: auth.user.name || "HR Administration",
+          actorEmail: auth.user.email,
+          effectiveDate: todayIso,
+        });
+        emailStatuses.push({ kind: "deduction", ...resMail });
+      } else if (removedItems.length > 0) {
+        await recordAuditLog({
+          editorId: auth.user.id,
+          editorName: auth.user.name || "Administrator",
+          employeeCode: empCodeStr,
+          employeeName: existingUser.name || "Employee",
+          date: todayIso,
+          field: "Payroll Deduction Removed",
+          fromState: `₹${existingDeductions.reduce((s, d) => s + d.amount, 0).toLocaleString("en-IN")}`,
+          toState: `₹${activeTotal.toLocaleString("en-IN")}`,
+          changeType: "summary",
+        });
+
+        const resMail = await sendSalaryAdjustmentEmail({
+          kind: "deduction_removed",
+          employeeName: existingUser.name || "Employee",
+          employeeEmail: existingUser.email || "",
+          employeeCode: empCodeStr,
+          designation: (updates.designation as string) ?? existingUser.designation,
+          department: (updates.department as string) ?? existingUser.department,
+          adjustmentItems: removedItems,
+          activeTotalDeductions: activeTotal,
+          actorName: auth.user.name || "HR Administration",
+          actorEmail: auth.user.email,
+          effectiveDate: todayIso,
+        });
+        emailStatuses.push({ kind: "deduction_removed", ...resMail });
+      }
+    }
+
+    const emailSent = emailStatuses.some((e) => e.success);
+    const emailRecipient = emailStatuses.find((e) => e.sentTo)?.sentTo;
+    const emailError = emailStatuses.find((e) => !e.success && e.error)?.error;
+
+    return NextResponse.json(
+      {
+        message: "User updated successfully.",
+        emailSent,
+        emailRecipient,
+        emailError,
+      },
+      { status: 200 }
+    );
   } catch (error) {
     console.error("Update user error:", error);
     return NextResponse.json({ error: "Internal server error." }, { status: 500 });

@@ -285,6 +285,7 @@ function buildBrandedEmailShell(opts: BrandedEmailShellOptions): string {
  */
 async function deliverBrandedMail(params: {
   to: string;
+  cc?: string;
   subject: string;
   text: string;
   html: string;
@@ -321,6 +322,7 @@ async function deliverBrandedMail(params: {
     const info = await mailTransporter.sendMail({
       from: formatHrisSender(config.from),
       to: params.to,
+      ...(params.cc ? { cc: params.cc } : {}),
       ...(params.replyTo ? { replyTo: params.replyTo } : {}),
       subject: params.subject,
       text: params.text,
@@ -909,15 +911,19 @@ export async function sendPasswordChangedNoticeEmail(
     badgeBg: "#ECFDF5",
     badgeColor: "#047857",
     bodyHtml: `
-      <p style="margin:0 0 10px 0;font-size:15px;color:#121214;font-weight:700;">
-        Hello ${escapeEmailHtml(userName)},
-      </p>
-      <p style="margin:0 0 16px 0;font-size:14px;color:#424242;line-height:1.6;">
-        Your HRIS Portal account password was updated from Profile Settings. You can now use your new password on future sign-ins.
-      </p>
-      <div style="border:1px solid #E2E8F0;border-radius:12px;padding:12px 14px;background:#F8FAFC;font-size:12px;color:#475569;line-height:1.5;">
-        If you did not make this change, please reset your password immediately or notify HR Administration.
-      </div>
+      <tr>
+        <td style="padding:28px;">
+          <p style="margin:0 0 10px 0;font-size:15px;color:#121214;font-weight:700;">
+            Hello ${escapeEmailHtml(userName)},
+          </p>
+          <p style="margin:0 0 16px 0;font-size:14px;color:#424242;line-height:1.6;">
+            Your HRIS Portal account password was updated from Profile Settings. You can now use your new password on future sign-ins.
+          </p>
+          <div style="border:1px solid #E2E8F0;border-radius:12px;padding:12px 14px;background:#F8FAFC;font-size:12px;color:#475569;line-height:1.5;">
+            If you did not make this change, please reset your password immediately or notify HR Administration.
+          </div>
+        </td>
+      </tr>
     `,
     footerSubnote: `Account: ${escapeEmailHtml(userEmail)}`,
   });
@@ -1530,4 +1536,314 @@ export async function sendResignationOtpEmail(params: {
   });
 
   return { ...res, sentTo: targetEmail };
+}
+
+export type SalaryAdjustmentKind =
+  | "increment"
+  | "salary_revision"
+  | "deduction"
+  | "deduction_removed"
+  | "reimbursement";
+
+export interface SalaryAdjustmentEmailParams {
+  kind: SalaryAdjustmentKind;
+  employeeName: string;
+  employeeEmail: string;
+  employeeCode?: string;
+  designation?: string;
+  department?: string;
+  monthLabel?: string;
+  previousTotal?: number;
+  newTotal?: number;
+  delta?: number;
+  previousComponents?: { basic: number; hra: number; other: number };
+  newComponents?: { basic: number; hra: number; other: number };
+  adjustmentItems?: { amount: number; reason: string }[];
+  activeTotalDeductions?: number;
+  reason?: string;
+  actorName?: string;
+  actorEmail?: string;
+  effectiveDate?: string;
+}
+
+/**
+ * Build subject, HTML, and plain-text payload for salary increment, deduction,
+ * or reimbursement notifications triggered from the Admin Portal.
+ */
+export function buildSalaryAdjustmentEmailPayload(params: SalaryAdjustmentEmailParams): {
+  subject: string;
+  html: string;
+  text: string;
+} {
+  const safeName = escapeEmailHtml(params.employeeName || "Employee");
+  const safeCode = escapeEmailHtml(params.employeeCode || "—");
+  const safeDesig = escapeEmailHtml(params.designation || "Employee");
+  const safeDept = escapeEmailHtml(params.department || "General");
+  const safeActor = escapeEmailHtml(params.actorName || "HR Administration");
+  const safeMonth = escapeEmailHtml(params.monthLabel || "");
+  const effectiveLabel = escapeEmailHtml(
+    params.effectiveDate || new Date().toISOString().slice(0, 10)
+  );
+  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://hrdroxcare.vercel.app").replace(
+    /\/$/,
+    ""
+  );
+
+  const items = Array.isArray(params.adjustmentItems) ? params.adjustmentItems : [];
+  const itemsTotal = items.reduce((s, x) => s + Math.round(Number(x.amount) || 0), 0);
+  const prevTotal = Math.round(Number(params.previousTotal ?? 0));
+  const nextTotal = Math.round(Number(params.newTotal ?? prevTotal));
+  const delta = Math.round(Number(params.delta ?? nextTotal - prevTotal));
+  const pctLabel =
+    prevTotal > 0 ? `${delta >= 0 ? "+" : ""}${((delta / prevTotal) * 100).toFixed(2)}%` : "";
+
+  let headerSubtitle = "Compensation & Payroll Update";
+  let badgeText = "SALARY UPDATE";
+  let badgeBg = "#FF5800";
+  let accentBorderColor = "#FF5800";
+  let headline = "Compensation Update Notification";
+  let introHtml = "";
+  let subject = `HRIS Portal — Payroll Update (${params.employeeName})`;
+  let detailRowsHtml = "";
+  let textSummary = "";
+
+  if (params.kind === "increment") {
+    headerSubtitle = "Compensation Increment Notice";
+    badgeText = "INCREMENT APPROVED";
+    badgeBg = "#10B981";
+    accentBorderColor = "#10B981";
+    headline = "Salary Package Increment Confirmation";
+    introHtml = `Dear <strong>${safeName}</strong>, we are pleased to inform you that your monthly compensation package in the <strong>Droxcare HRIS Portal</strong> has been revised upward by <strong>+₹${Math.abs(delta).toLocaleString("en-IN")}${pctLabel ? ` (${pctLabel})` : ""}</strong>.`;
+    subject = `HRIS Portal — Salary Increment Notice (+₹${Math.abs(delta).toLocaleString("en-IN")}/mo) | ${params.employeeName}`;
+    textSummary = [
+      `Salary Package Increment Confirmation — ${params.employeeName}`,
+      `Previous Monthly CTC: ₹${prevTotal.toLocaleString("en-IN")}`,
+      `Revised Monthly CTC: ₹${nextTotal.toLocaleString("en-IN")}`,
+      `Increment: +₹${Math.abs(delta).toLocaleString("en-IN")} (${pctLabel || "Updated"})`,
+      params.newComponents
+        ? `Revised Breakdown: Basic ₹${params.newComponents.basic.toLocaleString("en-IN")} | HRA ₹${params.newComponents.hra.toLocaleString("en-IN")} | Other ₹${params.newComponents.other.toLocaleString("en-IN")}`
+        : "",
+      `Effective Date: ${params.effectiveDate || new Date().toISOString().slice(0, 10)}`,
+      `Updated By: ${params.actorName || "HR Administration"}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    detailRowsHtml = `
+      <tr>
+        <td style="padding:7px 0;color:#6B7280;width:190px;">Previous Monthly CTC</td>
+        <td style="padding:7px 0;font-weight:600;color:#374151;">₹${prevTotal.toLocaleString("en-IN")}</td>
+      </tr>
+      <tr>
+        <td style="padding:7px 0;color:#6B7280;">Increment Amount</td>
+        <td style="padding:7px 0;font-weight:800;color:#047857;">+₹${Math.abs(delta).toLocaleString("en-IN")}${pctLabel ? ` (${escapeEmailHtml(pctLabel)})` : ""}</td>
+      </tr>
+      <tr>
+        <td style="padding:7px 0;color:#6B7280;">Revised Monthly CTC</td>
+        <td style="padding:7px 0;font-weight:900;font-size:16px;color:#121214;">₹${nextTotal.toLocaleString("en-IN")}</td>
+      </tr>
+      ${
+        params.newComponents
+          ? `<tr>
+              <td style="padding:7px 0;color:#6B7280;vertical-align:top;">Revised Structure</td>
+              <td style="padding:7px 0;font-size:12.5px;color:#1F2937;">
+                Basic: <strong>₹${Math.round(params.newComponents.basic).toLocaleString("en-IN")}</strong> &bull;
+                HRA: <strong>₹${Math.round(params.newComponents.hra).toLocaleString("en-IN")}</strong> &bull;
+                Other: <strong>₹${Math.round(params.newComponents.other).toLocaleString("en-IN")}</strong>
+              </td>
+            </tr>`
+          : ""
+      }`;
+  } else if (params.kind === "deduction") {
+    const deductAmt = itemsTotal > 0 ? itemsTotal : Math.abs(delta);
+    headerSubtitle = "Payroll Deduction Notice";
+    badgeText = "DEDUCTION APPLIED";
+    badgeBg = "#E11D48";
+    accentBorderColor = "#E11D48";
+    headline = "Salary Deduction Applied";
+    introHtml = `Dear <strong>${safeName}</strong>, a payroll deduction of <strong>₹${deductAmt.toLocaleString("en-IN")}</strong> has been recorded on your compensation profile${safeMonth ? ` for <strong>${safeMonth}</strong>` : ""} by ${safeActor}.`;
+    subject = `HRIS Portal — Payroll Deduction Notice (₹${deductAmt.toLocaleString("en-IN")})${params.monthLabel ? ` • ${params.monthLabel}` : ""}`;
+    const itemsText = items
+      .map((i) => `- ₹${Math.round(Number(i.amount) || 0).toLocaleString("en-IN")}: ${i.reason || "Adjustment"}`)
+      .join("\n");
+    textSummary = [
+      `Payroll Deduction Applied — ${params.employeeName}`,
+      params.monthLabel ? `Payslip Month: ${params.monthLabel}` : "",
+      itemsText || `Deduction Amount: ₹${deductAmt.toLocaleString("en-IN")} (${params.reason || "Deduction"})`,
+      params.activeTotalDeductions !== undefined
+        ? `Total Active Monthly Deductions: ₹${Math.round(params.activeTotalDeductions).toLocaleString("en-IN")}`
+        : "",
+      `Updated By: ${params.actorName || "HR Administration"}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const itemRows =
+      items.length > 0
+        ? items
+            .map(
+              (i) =>
+                `<div style="margin-bottom:4px;"><strong style="color:#BE123C;">-₹${Math.round(Number(i.amount) || 0).toLocaleString("en-IN")}</strong> &mdash; ${escapeEmailHtml(i.reason || "Deduction")}</div>`
+            )
+            .join("")
+        : `<div><strong style="color:#BE123C;">-₹${deductAmt.toLocaleString("en-IN")}</strong> &mdash; ${escapeEmailHtml(params.reason || "Payroll Deduction")}</div>`;
+
+    detailRowsHtml = `
+      ${
+        safeMonth
+          ? `<tr><td style="padding:7px 0;color:#6B7280;width:190px;">Payslip Month</td><td style="padding:7px 0;font-weight:700;color:#121214;">${safeMonth}</td></tr>`
+          : ""
+      }
+      <tr>
+        <td style="padding:7px 0;color:#6B7280;width:190px;vertical-align:top;">Deduction Details</td>
+        <td style="padding:7px 0;">${itemRows}</td>
+      </tr>
+      ${
+        params.activeTotalDeductions !== undefined
+          ? `<tr><td style="padding:7px 0;color:#6B7280;">Active Monthly Deductions</td><td style="padding:7px 0;font-weight:800;color:#BE123C;">₹${Math.round(params.activeTotalDeductions).toLocaleString("en-IN")}</td></tr>`
+          : ""
+      }`;
+  } else if (params.kind === "deduction_removed") {
+    const removedAmt = itemsTotal > 0 ? itemsTotal : Math.abs(delta);
+    headerSubtitle = "Payroll Deduction Removed";
+    badgeText = "DEDUCTION CLEARED";
+    badgeBg = "#059669";
+    accentBorderColor = "#059669";
+    headline = "Payroll Deduction Removed";
+    introHtml = `Dear <strong>${safeName}</strong>, a deduction entry of <strong>₹${removedAmt.toLocaleString("en-IN")}</strong> has been removed from your payroll profile by ${safeActor}.`;
+    subject = `HRIS Portal — Deduction Removed (₹${removedAmt.toLocaleString("en-IN")}) | ${params.employeeName}`;
+    textSummary = `Payroll Deduction Removed — ${params.employeeName}\nRemoved Amount: ₹${removedAmt.toLocaleString("en-IN")}\nRemaining Monthly Deductions: ₹${Math.round(params.activeTotalDeductions ?? 0).toLocaleString("en-IN")}`;
+    detailRowsHtml = `
+      <tr>
+        <td style="padding:7px 0;color:#6B7280;width:190px;">Removed Entry</td>
+        <td style="padding:7px 0;font-weight:700;color:#047857;">₹${removedAmt.toLocaleString("en-IN")} ${items[0]?.reason ? `(${escapeEmailHtml(items[0].reason)})` : ""}</td>
+      </tr>
+      <tr>
+        <td style="padding:7px 0;color:#6B7280;">Remaining Deductions</td>
+        <td style="padding:7px 0;font-weight:700;color:#121214;">₹${Math.round(params.activeTotalDeductions ?? 0).toLocaleString("en-IN")}</td>
+      </tr>`;
+  } else if (params.kind === "reimbursement") {
+    const reimbAmt = itemsTotal > 0 ? itemsTotal : Math.abs(delta);
+    headerSubtitle = "Reimbursement & Allowance Notice";
+    badgeText = "REIMBURSEMENT ADDED";
+    badgeBg = "#059669";
+    accentBorderColor = "#059669";
+    headline = "Reimbursement / Allowance Credited";
+    introHtml = `Dear <strong>${safeName}</strong>, a reimbursement / addition of <strong>+₹${reimbAmt.toLocaleString("en-IN")}</strong> has been added to your payslip${safeMonth ? ` for <strong>${safeMonth}</strong>` : ""} by ${safeActor}.`;
+    subject = `HRIS Portal — Reimbursement Added (+₹${reimbAmt.toLocaleString("en-IN")})${params.monthLabel ? ` • ${params.monthLabel}` : ""}`;
+    textSummary = `Reimbursement Added — ${params.employeeName}\nMonth: ${params.monthLabel || "Current"}\nAmount: +₹${reimbAmt.toLocaleString("en-IN")}\nReason: ${items[0]?.reason || params.reason || "Allowance"}`;
+    detailRowsHtml = `
+      ${
+        safeMonth
+          ? `<tr><td style="padding:7px 0;color:#6B7280;width:190px;">Payslip Month</td><td style="padding:7px 0;font-weight:700;color:#121214;">${safeMonth}</td></tr>`
+          : ""
+      }
+      <tr>
+        <td style="padding:7px 0;color:#6B7280;width:190px;">Reimbursement Amount</td>
+        <td style="padding:7px 0;font-weight:800;color:#047857;">+₹${reimbAmt.toLocaleString("en-IN")}</td>
+      </tr>
+      <tr>
+        <td style="padding:7px 0;color:#6B7280;">Reason</td>
+        <td style="padding:7px 0;font-weight:600;color:#1F2937;">${escapeEmailHtml(items[0]?.reason || params.reason || "Reimbursement / Incentive")}</td>
+      </tr>`;
+  } else {
+    headerSubtitle = "Compensation Package Revised";
+    badgeText = "PACKAGE REVISED";
+    badgeBg = "#D97706";
+    accentBorderColor = "#D97706";
+    headline = "Monthly Salary Package Revised";
+    introHtml = `Dear <strong>${safeName}</strong>, your monthly salary structure in the Droxcare HRIS Portal has been updated by ${safeActor}.`;
+    subject = `HRIS Portal — Salary Structure Revised (₹${nextTotal.toLocaleString("en-IN")}/mo) | ${params.employeeName}`;
+    textSummary = `Salary Structure Revised — ${params.employeeName}\nPrevious Total: ₹${prevTotal.toLocaleString("en-IN")}\nRevised Total: ₹${nextTotal.toLocaleString("en-IN")}\nChange: ₹${delta.toLocaleString("en-IN")}`;
+    detailRowsHtml = `
+      <tr><td style="padding:7px 0;color:#6B7280;width:190px;">Previous Monthly CTC</td><td style="padding:7px 0;font-weight:600;">₹${prevTotal.toLocaleString("en-IN")}</td></tr>
+      <tr><td style="padding:7px 0;color:#6B7280;">Net Change</td><td style="padding:7px 0;font-weight:700;color:#B45309;">${delta >= 0 ? "+" : ""}₹${delta.toLocaleString("en-IN")}</td></tr>
+      <tr><td style="padding:7px 0;color:#6B7280;">Revised Monthly CTC</td><td style="padding:7px 0;font-weight:900;color:#121214;">₹${nextTotal.toLocaleString("en-IN")}</td></tr>`;
+  }
+
+  const html = buildBrandedEmailShell({
+    headerSubtitle,
+    badgeText,
+    badgeBg,
+    accentBorderColor,
+    bodyHtml: `
+      <tr>
+        <td style="padding:28px;">
+          <h2 style="margin:0 0 10px 0;font-size:21px;color:#121214;">${headline}</h2>
+          <p style="margin:0 0 18px 0;font-size:14px;line-height:1.65;color:#374151;">${introHtml}</p>
+          <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F8FAFC;border:1px solid #E2E8F0;border-radius:14px;margin-bottom:20px;">
+            <tr>
+              <td style="padding:16px 20px;">
+                <table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;color:#1F2937;">
+                  <tr>
+                    <td style="padding:5px 0;color:#6B7280;width:190px;">Employee</td>
+                    <td style="padding:5px 0;font-weight:700;color:#121214;">${safeName} (${safeCode})</td>
+                  </tr>
+                  <tr>
+                    <td style="padding:5px 0;color:#6B7280;">Designation / Dept</td>
+                    <td style="padding:5px 0;">${safeDesig} &bull; ${safeDept}</td>
+                  </tr>
+                  ${detailRowsHtml}
+                  <tr>
+                    <td style="padding:7px 0;color:#6B7280;">Updated On</td>
+                    <td style="padding:7px 0;">${effectiveLabel}</td>
+                  </tr>
+                  <tr>
+                    <td style="padding:7px 0;color:#6B7280;">Processed By</td>
+                    <td style="padding:7px 0;font-weight:600;">${safeActor}</td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+          </table>
+          <div style="text-align:center;margin-top:8px;">
+            <a href="${baseUrl}/employee" style="display:inline-block;background-color:#121214;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:700;padding:12px 24px;border-radius:10px;">
+              View in Employee HRIS Portal &rarr;
+            </a>
+          </div>
+        </td>
+      </tr>`,
+    footerSubnote:
+      "Confidential HR & Payroll communication from Droxcare HRIS Portal. Contact HR Administration for questions.",
+  });
+
+  return {
+    subject,
+    html,
+    text: `${textSummary}\n\nOpen HRIS Portal: ${baseUrl}/employee`,
+  };
+}
+
+/**
+ * Send immediate HRIS email to the employee (and CC HR Admin) whenever an Admin
+ * performs a salary increment, deduction, reimbursement, or salary revision.
+ */
+export async function sendSalaryAdjustmentEmail(
+  params: SalaryAdjustmentEmailParams
+): Promise<{ success: boolean; sentTo?: string; cc?: string; error?: string }> {
+  const { subject, html, text } = buildSalaryAdjustmentEmailPayload(params);
+  const rawEmpEmail = String(params.employeeEmail || "").trim().toLowerCase();
+  const hasRealEmpEmail = Boolean(rawEmpEmail) && !isPlaceholderEmail(rawEmpEmail);
+  const adminRecipients = resolveAdminRecipients(params.actorEmail)
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => e && e !== rawEmpEmail);
+
+  const to = hasRealEmpEmail ? rawEmpEmail : adminRecipients.join(", ");
+  const cc = hasRealEmpEmail && adminRecipients.length > 0 ? adminRecipients.join(", ") : undefined;
+
+  if (!to) {
+    return { success: false, error: "No valid recipient email address found." };
+  }
+
+  const res = await deliverBrandedMail({
+    to,
+    ...(cc ? { cc } : {}),
+    subject,
+    text,
+    html,
+    logLabel: `Payroll ${params.kind} (${params.employeeName})`,
+  });
+
+  return { ...res, sentTo: to, ...(cc ? { cc } : {}) };
 }
