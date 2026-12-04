@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/authServer";
 import {
   buildParallelDbSqlScript,
+  buildWindowsBackgroundInstallerBat,
   buildWindowsSyncAgentPs1,
   getBiometricConfig,
 } from "@/lib/biometricSyncServer";
@@ -32,6 +33,21 @@ export async function GET(req: NextRequest) {
         headers: {
           "Content-Type": "application/sql; charset=utf-8",
           "Content-Disposition": `attachment; filename="${filename}"`,
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
+    if (format === "bat") {
+      const batText = buildWindowsBackgroundInstallerBat({
+        portalBaseUrl: origin,
+        cfg,
+      });
+      return new NextResponse(batText, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/x-msdos-program; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="install-essl-background-sync.bat"',
           "Cache-Control": "no-store",
         },
       });

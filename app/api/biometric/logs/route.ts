@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/authServer";
+import { requireAdmin, requireAuth } from "@/lib/authServer";
 import { getCollection, getDoc, updateDoc } from "@/lib/localdb";
 import {
   annotateDayPunchesFirstFaceOnly,
@@ -17,9 +17,10 @@ import type { User } from "@/lib/types";
 export const dynamic = "force-dynamic";
 
 // GET /api/biometric/logs?date=YYYY-MM-DD&monthLabel=Dec%202026&search=...
+// Admin sees ALL employees' logs; regular employee strictly sees ONLY their own logs.
 export async function GET(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireAuth(req);
     if (auth.error) return auth.error;
 
     const { searchParams } = new URL(req.url);
@@ -27,7 +28,21 @@ export async function GET(req: NextRequest) {
     const monthLabel = searchParams.get("monthLabel") ?? undefined;
     const search = searchParams.get("search") ?? undefined;
 
-    const result = await queryBiometricLogsAndSummaries({ date, monthLabel, search });
+    const onlyForUser =
+      auth.user.role === "admin"
+        ? undefined
+        : {
+            id: auth.user.id,
+            employeeCode: auth.user.employeeCode || auth.user.empCode,
+            name: auth.user.name,
+          };
+
+    const result = await queryBiometricLogsAndSummaries({
+      date,
+      monthLabel,
+      search,
+      onlyForUser,
+    });
     return NextResponse.json(result, { status: 200 });
   } catch (error) {
     console.error("GET /api/biometric/logs error:", error);

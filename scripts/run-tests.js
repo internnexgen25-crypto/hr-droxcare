@@ -982,6 +982,44 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected generated PowerShell sync agent to support MS Access .mdb without SQL Express"
   );
   console.log("[PASS] MS Access .mdb zero-SQL sync agent generation tests");
+
+  // 27. Role-scoped biometric logs & silent Task Scheduler background installer tests
+  assert(
+    bioSrv.punchBelongsToUser(
+      { userId: "u-1", employeeCode: "32", employeeName: "RAHUL" },
+      { id: "u-1", employeeCode: "0032", name: "Rahul Sharma" }
+    ) === true &&
+      bioSrv.punchBelongsToUser(
+        { userId: "u-2", employeeCode: "31", employeeName: "ANJALI" },
+        { id: "u-1", employeeCode: "32", name: "RAHUL" }
+      ) === false,
+    "Expected employee biometric log filtering to match only own entries and exclude colleagues"
+  );
+  const batInstaller = bioSrv.buildWindowsBackgroundInstallerBat({
+    portalBaseUrl: "https://hrdroxcare.vercel.app",
+    cfg: {
+      enabled: true,
+      syncSecret: "dxc_bio_testkey123",
+      parallelDbType: "msaccess",
+      mdbFilePath: "C:\\Program Files (x86)\\essl\\eTimeTrackLite\\eTimeTrackLite1.mdb",
+      serverName: "localhost\\SQLEXPRESS",
+      databaseName: "eTimeTrackParallel",
+      tableName: "ParallelLogs",
+      sqlUsername: "sa",
+      pollIntervalSeconds: 30,
+      firstInOnly: true,
+    },
+  });
+  const bioLogsRouteSrc = fs.readFileSync(path.join(process.cwd(), "app", "api", "biometric", "logs", "route.ts"), "utf8");
+  assert(
+    batInstaller.includes("schtasks /Create") &&
+      batInstaller.includes("-WindowStyle Hidden") &&
+      batInstaller.includes("SysWOW64") &&
+      bioLogsRouteSrc.includes("requireAuth(req)") &&
+      bioLogsRouteSrc.includes("onlyForUser"),
+    "Expected silent background Task Scheduler installer and employee-scoped GET /api/biometric/logs"
+  );
+  console.log("[PASS] role-scoped biometric logs & silent background installer tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

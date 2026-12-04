@@ -18,6 +18,7 @@ import TriangularAmbientBg from "@/app/components/TriangularAmbientBg";
 import { InstallAppButton } from "@/app/components/PwaInstallControl";
 import { ChangePasswordCard } from "@/app/components/ChangePasswordCard";
 import { EmployeeDocumentsAndLettersPanel } from "@/app/components/EmployeeDocumentsAndLettersPanel";
+import EmployeeBiometricLogCard from "@/app/components/EmployeeBiometricLogCard";
 import { AttendanceDayEntry, MonthlyAttendanceData } from "@/types/attendance";
 import { calculateEmployeeLeaveStats } from "@/lib/leaveCalculation";
 import { mergeNormalizedAttendanceRecords, safeLeavesCount } from "@/lib/attendanceCount";
@@ -1914,6 +1915,8 @@ export default function EmployeePage() {
                   </div>
                 </dl>
               </div>
+
+              <EmployeeBiometricLogCard />
             </div>
 
             <div className="xl:col-span-4 space-y-6">

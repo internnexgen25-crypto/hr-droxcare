@@ -326,14 +326,30 @@ export async function ingestBiometricPunches(params: {
   };
 }
 
+export function punchBelongsToUser(
+  punch: Pick<BiometricPunchRecord, "userId" | "employeeCode" | "employeeName">,
+  user: { id?: string; employeeCode?: string; name?: string }
+): boolean {
+  if (user.id && punch.userId && punch.userId === user.id) return true;
+  const userCode = normalizeBiometricCode(user.employeeCode);
+  const punchCode = normalizeBiometricCode(punch.employeeCode);
+  if (userCode && punchCode && userCode === punchCode) return true;
+  const userName = normalizeAttendanceName(user.name ?? "");
+  const punchName = normalizeAttendanceName(punch.employeeName ?? "");
+  if (userName && punchName && userName === punchName) return true;
+  return false;
+}
+
 /**
  * Re-reads biometric punch logs for a target date (default: today IST) or monthLabel
  * and returns both all raw scans AND the end-of-day First-Face Daily Attendance Summary.
+ * When `onlyForUser` is provided, results are strictly scoped to that single employee.
  */
 export async function queryBiometricLogsAndSummaries(params: {
   date?: string;
   monthLabel?: string;
   search?: string;
+  onlyForUser?: { id?: string; employeeCode?: string; name?: string };
 }): Promise<{
   rawPunches: BiometricPunchRecord[];
   dailySummary: BiometricDailySummaryRow[];
@@ -345,6 +361,7 @@ export async function queryBiometricLogsAndSummaries(params: {
   const targetDate = params.date?.trim();
   const targetMonth = params.monthLabel?.trim();
   const query = normalizeAttendanceName(params.search ?? "");
+  const onlyUser = params.onlyForUser;
 
   let allPunches: BiometricPunchRecord[] = [];
 
@@ -357,6 +374,10 @@ export async function queryBiometricLogsAndSummaries(params: {
       if (targetMonth && d.monthLabel !== targetMonth) continue;
       if (Array.isArray(d.punches)) allPunches.push(...d.punches);
     }
+  }
+
+  if (onlyUser) {
+    allPunches = allPunches.filter((p) => punchBelongsToUser(p, onlyUser));
   }
 
   let annotated = annotateDayPunchesFirstFaceOnly(allPunches);
@@ -380,12 +401,15 @@ export async function queryBiometricLogsAndSummaries(params: {
     targetDate === todayDate
       ? null
       : await getDoc<BiometricDayDoc>("biometricPunchDays", todayDate);
-  const todayList =
+  let todayList =
     targetDate === todayDate
       ? allPunches
       : Array.isArray(todayDoc?.punches)
         ? todayDoc.punches
         : [];
+  if (onlyUser && targetDate !== todayDate) {
+    todayList = todayList.filter((p) => punchBelongsToUser(p, onlyUser));
+  }
   const todaySummaries = buildDailyBiometricSummaries(todayList);
 
   return {
@@ -763,5 +787,57 @@ ORDER BY DeviceLogId ASC
 
   Start-Sleep -Seconds $PollSeconds
 }
+`;
+}
+
+export function buildWindowsBackgroundInstallerBat(params: {
+  portalBaseUrl: string;
+  cfg: BiometricSyncConfig;
+}): string {
+  const ps1Source = buildWindowsSyncAgentPs1(params);
+  const b64 = Buffer.from(ps1Source, "utf8").toString("base64");
+  const isMdb = params.cfg.parallelDbType === "msaccess";
+  const psExe = isMdb
+    ? "%SystemRoot%\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe"
+    : "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+  return `@echo off
+setlocal
+echo ====================================================================
+echo  Droxcare eSSL eTimeTrackLite Background Sync Installer
+echo  Installs silent Windows Task Scheduler service (NO terminal needed!)
+echo ====================================================================
+echo.
+
+net session >nul 2>&1
+if %errorlevel% neq 0 (
+  echo [ERROR] Please right-click this file and choose "Run as administrator".
+  pause
+  exit /b 1
+)
+
+set "SYNC_DIR=%ProgramData%\\DroxcareBiometricSync"
+if not exist "%SYNC_DIR%" mkdir "%SYNC_DIR%"
+
+powershell -NoProfile -Command "$b64='${b64}'; [System.IO.File]::WriteAllBytes('%SYNC_DIR%\\droxcare-essl-sync.ps1', [System.Convert]::FromBase64String($b64))"
+if %errorlevel% neq 0 (
+  echo [ERROR] Failed to write sync script.
+  pause
+  exit /b 1
+)
+
+schtasks /Create /TN "DroxcareEsslSync" /SC ONSTART /RU SYSTEM /RL HIGHEST /F /TR "${psExe} -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"%SYNC_DIR%\\droxcare-essl-sync.ps1\\""
+if %errorlevel% neq 0 (
+  echo [ERROR] Failed to register Windows Task Scheduler job.
+  pause
+  exit /b 1
+)
+
+schtasks /Run /TN "DroxcareEsslSync"
+echo.
+echo [SUCCESS] DroxcareEsslSync is now running silently in the background!
+echo You do NOT need to keep any terminal window open.
+echo Logs: %SYNC_DIR%\\sync.log
+pause
 `;
 }

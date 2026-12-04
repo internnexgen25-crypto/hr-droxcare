@@ -441,7 +441,14 @@ export default function BiometricSyncPanel({
                         href="/api/biometric/agent?format=ps1"
                         className="px-3.5 py-2 rounded-lg bg-[#121214] hover:bg-slate-800 text-white font-semibold text-xs"
                       >
-                        Download Windows Sync Agent (.ps1)
+                        Download Sync Script (.ps1)
+                      </a>
+                      <a
+                        href="/api/biometric/agent?format=bat"
+                        className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs"
+                        title="Runs silently in Windows Task Scheduler — no terminal window stays open"
+                      >
+                        Download Auto-Start Installer (.bat — No Terminal)
                       </a>
                     </div>
                   </form>
@@ -531,7 +538,9 @@ export default function BiometricSyncPanel({
                     </div>
 
                     <div className="rounded-lg bg-slate-900 text-slate-100 p-2.5 font-mono text-[10px] leading-relaxed">
-                      <div className="text-slate-400 mb-1"># Run sync script on eTimeTrackLite Windows PC:</div>
+                      <div className="text-emerald-400 font-bold mb-1"># Recommended (No Terminal Window Open):</div>
+                      <div className="text-slate-200 mb-2">Right-click install-essl-background-sync.bat &rarr; Run as administrator (once). Auto-starts silently with Windows!</div>
+                      <div className="text-slate-400 mb-1"># Or run manually in terminal for live testing:</div>
                       {config.parallelDbType !== "msaccess" && (
                         <div>$env:ETIMETRACK_SQL_PASSWORD=&quot;YourSqlPassword&quot;</div>
                       )}
