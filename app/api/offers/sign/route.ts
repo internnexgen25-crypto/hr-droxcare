@@ -2,12 +2,25 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCollection, updateDoc } from "@/lib/localdb";
 import { isValidSignatureDataUrl } from "@/lib/digitalSignature";
 import { createOfferLetterPdfBytes } from "@/lib/hrLettersPdf";
-import { sendSignedOfferConfirmationEmail } from "@/lib/emailService";
+import {
+  sendOnboardingCredentialsEmail,
+  sendSignedOfferConfirmationEmail,
+} from "@/lib/emailService";
 import { buildOfferUrls } from "@/lib/offerLetterService";
+import {
+  decryptPendingPassword,
+  generateInitialPortalPassword,
+} from "@/lib/onboardingSecret";
+import { hashPassword } from "@/lib/password";
 import { recordAuditLog } from "@/lib/auditLogger";
 import type { OfferLetterRecord } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
+
+function sanitizeOfferForClient(offer: OfferLetterRecord): OfferLetterRecord {
+  const { pendingPasswordEnc: _enc, ...rest } = offer;
+  return rest;
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -22,7 +35,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Offer letter link is invalid or expired." }, { status: 404 });
     }
 
-    return NextResponse.json({ offer }, { status: 200 });
+    return NextResponse.json({ offer: sanitizeOfferForClient(offer) }, { status: 200 });
   } catch (error) {
     console.error("GET /api/offers/sign error:", error);
     return NextResponse.json({ error: "Failed to load offer letter." }, { status: 500 });
@@ -68,7 +81,10 @@ export async function POST(req: NextRequest) {
     }
     if (offer.status === "signed" && offer.employeeSignedAt) {
       return NextResponse.json(
-        { error: "This offer letter has already been approved and signed.", offer },
+        {
+          error: "This offer letter has already been approved and signed.",
+          offer: sanitizeOfferForClient(offer),
+        },
         { status: 409 }
       );
     }
@@ -79,6 +95,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Activate portal user & prepare Email + Password to dispatch right after signing
+    const plainPassword =
+      decryptPendingPassword(offer.pendingPasswordEnc) || generateInitialPortalPassword();
+
+    if (offer.userId) {
+      await updateDoc("users", offer.userId, {
+        password: hashPassword(plainPassword),
+        offerSigned: true,
+        updatedAt: new Date().toISOString(),
+      }).catch((err) => {
+        console.warn("Failed to activate user password on offer sign:", err);
+      });
+    }
+
     const nowIso = new Date().toISOString();
     const updatedOffer: OfferLetterRecord = {
       ...offer,
@@ -86,29 +116,42 @@ export async function POST(req: NextRequest) {
       employeeSignatureName: signedName,
       employeeSignatureDataUrl: signatureDataUrl,
       employeeSignedAt: nowIso,
+      pendingPasswordEnc: "",
       updatedAt: nowIso,
     };
+
+    const pdfBytes = await createOfferLetterPdfBytes(updatedOffer);
+    const { verifyUrl, loginUrl } = buildOfferUrls(updatedOffer.signToken, updatedOffer.verificationCode);
+
+    const [emailRes, credsRes] = await Promise.all([
+      sendSignedOfferConfirmationEmail({
+        employeeName: updatedOffer.employeeName,
+        employeeEmail: updatedOffer.employeeEmail,
+        designation: updatedOffer.designation,
+        signedAt: nowIso,
+        verificationCode: updatedOffer.verificationCode,
+        verifyUrl,
+        pdfBytes,
+      }).catch(() => ({ success: false })),
+      sendOnboardingCredentialsEmail({
+        employeeName: updatedOffer.employeeName,
+        employeeEmail: updatedOffer.employeeEmail,
+        password: plainPassword,
+        loginUrl,
+        verificationCode: updatedOffer.verificationCode,
+        employmentType: updatedOffer.employmentType,
+      }).catch(() => ({ success: false })),
+    ]);
 
     await updateDoc("offerLetters", offer.id, {
       status: "signed",
       employeeSignatureName: signedName,
       employeeSignatureDataUrl: signatureDataUrl,
       employeeSignedAt: nowIso,
+      pendingPasswordEnc: "",
+      credentialsEmailSent: credsRes.success,
       updatedAt: nowIso,
     });
-
-    const pdfBytes = await createOfferLetterPdfBytes(updatedOffer);
-    const { verifyUrl } = buildOfferUrls(updatedOffer.signToken, updatedOffer.verificationCode);
-
-    const emailRes = await sendSignedOfferConfirmationEmail({
-      employeeName: updatedOffer.employeeName,
-      employeeEmail: updatedOffer.employeeEmail,
-      designation: updatedOffer.designation,
-      signedAt: nowIso,
-      verificationCode: updatedOffer.verificationCode,
-      verifyUrl,
-      pdfBytes,
-    }).catch(() => ({ success: false }));
 
     await recordAuditLog({
       editorId: updatedOffer.userId,
@@ -118,16 +161,22 @@ export async function POST(req: NextRequest) {
       date: nowIso.slice(0, 10),
       field: "Offer Letter Approved & Signed",
       fromState: "pending_signature",
-      toState: `signed (${updatedOffer.verificationCode})`,
+      toState: `signed (${updatedOffer.verificationCode}) · credentials ${credsRes.success ? "emailed" : "pending"}`,
       changeType: "summary",
     });
 
     return NextResponse.json(
       {
         success: true,
-        offer: updatedOffer,
+        offer: sanitizeOfferForClient({
+          ...updatedOffer,
+          credentialsEmailSent: credsRes.success,
+        }),
         emailSent: emailRes.success,
-        message: "Offer letter approved and digitally signed! Confirmation email sent.",
+        credentialsEmailSent: credsRes.success,
+        message: credsRes.success
+          ? `Offer Letter signed! Your Portal Login Email & Password have been sent to ${updatedOffer.employeeEmail}.`
+          : "Offer Letter approved and digitally signed! (Contact HR if credentials email did not arrive.)",
       },
       { status: 200 }
     );

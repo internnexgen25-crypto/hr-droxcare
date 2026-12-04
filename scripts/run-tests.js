@@ -930,6 +930,32 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected ONLY 1 day marked present at 09:32 from 3 face scans while preserving manual entries"
   );
   console.log("[PASS] eSSL eTimeTrackLite parallel export & 1st-face attendance tests");
+
+  // 25. Offer-Sign onboarding credential encryption & signup/existing-employee bypass checks
+  const onboardMod = loadTsModule("lib/onboardingSecret.ts");
+  const genPwd = onboardMod.generateInitialPortalPassword();
+  assert(
+    genPwd.startsWith("Dxc@") && genPwd.length === 10,
+    "Expected generated portal password to match Dxc@xxxxxx format"
+  );
+  const encPwd = onboardMod.encryptPendingPassword(genPwd);
+  assert(
+    encPwd.startsWith("enc1:") &&
+      !encPwd.includes(genPwd) &&
+      onboardMod.decryptPendingPassword(encPwd) === genPwd &&
+      onboardMod.decryptPendingPassword(encPwd + "tampered") === null,
+    "Expected AES-256-GCM encrypted onboarding password roundtrip and tamper rejection"
+  );
+  const signRouteSrc = fs.readFileSync(path.join(process.cwd(), "app", "api", "offers", "sign", "route.ts"), "utf8");
+  const signupPageSrc = fs.readFileSync(path.join(process.cwd(), "app", "signup", "page.tsx"), "utf8");
+  assert(
+    signRouteSrc.includes("sendOnboardingCredentialsEmail") &&
+      signRouteSrc.includes("offerSigned: true") &&
+      signupPageSrc.includes("offer-onboarding") &&
+      signupPageSrc.includes("Offer Letter not needed"),
+    "Expected Offer Sign route to email credentials on Done and Signup page to support Offer Signing + Existing bypass"
+  );
+  console.log("[PASS] offer-sign onboarding credentials & signup bypass tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

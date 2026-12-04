@@ -4,6 +4,7 @@ import { computeDocumentSealHash, generateVerificationCode } from "@/lib/digital
 import { createOfferLetterPdfBytes } from "@/lib/hrLettersPdf";
 import { sendOfferLetterEmail } from "@/lib/emailService";
 import { resolveSalaryConfig } from "@/lib/salaryBreakdown";
+import { encryptPendingPassword } from "@/lib/onboardingSecret";
 import { recordAuditLog } from "@/lib/auditLogger";
 import type { DigitalSignatureConfig, OfferLetterRecord, User } from "@/lib/types";
 
@@ -14,6 +15,8 @@ export function buildOfferUrls(signToken: string, verificationCode: string) {
   );
   return {
     signUrl: `${baseUrl}/offer/${encodeURIComponent(signToken)}`,
+    signupUrl: `${baseUrl}/signup`,
+    loginUrl: `${baseUrl}/login`,
     verifyUrl: `${baseUrl}/verify?code=${encodeURIComponent(verificationCode)}`,
   };
 }
@@ -26,12 +29,13 @@ export function buildOfferUrls(signToken: string, verificationCode: string) {
 export async function createAndSendOfferLetterForUser(params: {
   user: User;
   adminUser: { id: string; name?: string; email?: string };
+  initialPassword?: string;
 }): Promise<{
   offer: OfferLetterRecord;
   emailSent: boolean;
   emailError?: string;
 }> {
-  const { user, adminUser } = params;
+  const { user, adminUser, initialPassword } = params;
   const sigConfig = await getDoc<DigitalSignatureConfig>("hrSignatures", "default").catch(
     () => null
   );
@@ -89,7 +93,7 @@ export async function createAndSendOfferLetterForUser(params: {
   };
 
   const pdfBytes = await createOfferLetterPdfBytes(baseRecord);
-  const { signUrl, verifyUrl } = buildOfferUrls(signToken, verificationCode);
+  const { signUrl, signupUrl, verifyUrl } = buildOfferUrls(signToken, verificationCode);
 
   const emailRes = await sendOfferLetterEmail({
     employeeName: user.name,
@@ -102,14 +106,17 @@ export async function createAndSendOfferLetterForUser(params: {
     annualCtc,
     verificationCode,
     signUrl,
+    signupUrl,
     verifyUrl,
     adminName: baseRecord.adminSignatoryName,
     adminEmail: adminUser.email,
     pdfBytes,
   });
 
+  const pendingPasswordEnc = initialPassword ? encryptPendingPassword(initialPassword) : "";
   const toPersist: OfferLetterRecord = {
     ...baseRecord,
+    ...(pendingPasswordEnc ? { pendingPasswordEnc } : {}),
     emailSent: emailRes.success,
     emailError: emailRes.error || "",
   };
@@ -127,8 +134,9 @@ export async function createAndSendOfferLetterForUser(params: {
     changeType: "summary",
   });
 
+  const { pendingPasswordEnc: _enc, ...safeOffer } = toPersist;
   return {
-    offer: { ...toPersist, id: offerId },
+    offer: { ...safeOffer, id: offerId },
     emailSent: emailRes.success,
     emailError: emailRes.error,
   };

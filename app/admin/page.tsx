@@ -507,6 +507,8 @@ export default function AdminPage() {
     setAddEmpError("");
     setAddEmpSuccess(null);
     setAutoGenerateCode(!emp.employeeCode);
+    // Existing attendance employees are already working — Offer Letter not needed by default
+    setSendOfferOnAdd(false);
     setNewEmpForm((prev) => ({
       ...prev,
       name: emp.name,
@@ -550,7 +552,8 @@ export default function AdminPage() {
       setAddEmpError("Please enter employee email.");
       return;
     }
-    if (!newEmpForm.password.trim()) {
+    const requiresManualPassword = newEmpForm.role === "admin" || !sendOfferOnAdd;
+    if (requiresManualPassword && !newEmpForm.password.trim()) {
       setAddEmpError("Please enter account password.");
       return;
     }
@@ -570,6 +573,7 @@ export default function AdminPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...newEmpForm,
+          password: newEmpForm.password.trim() || (sendOfferOnAdd ? "AUTO" : ""),
           employeeCode: effectiveCode,
           employmentType: newEmpForm.role === "admin" ? "employee" : newEmpForm.employmentType,
           stipend: isIntern ? Number(newEmpForm.stipend) || 0 : 0,
@@ -579,6 +583,7 @@ export default function AdminPage() {
           salary: gross,
           totalLeaves: Number(newEmpForm.totalLeaves) || (policies?.annualLeaves ?? 22),
           sendOfferLetter: sendOfferOnAdd,
+          isExistingEmployee: !sendOfferOnAdd,
         }),
       });
       const data = await res.json();
@@ -7798,6 +7803,7 @@ export default function AdminPage() {
                             setNewEmpDocsList([]);
                             setNewEmpDocTitle("");
                             setAutoGenerateCode(true);
+                            setSendOfferOnAdd(true);
                             setNewEmpForm({
                               name: "",
                               employeeCode: "",
@@ -7963,12 +7969,21 @@ export default function AdminPage() {
 
                     <div>
                       <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                        Password <span className="text-red-500">*</span>
+                        Password{" "}
+                        {newEmpForm.role === "admin" || !sendOfferOnAdd ? (
+                          <span className="text-red-500">*</span>
+                        ) : (
+                          <span className="text-gray-400 font-normal">(auto-emailed on Offer sign if blank)</span>
+                        )}
                       </label>
                       <input
                         type="text"
-                        required
-                        placeholder="Set account password"
+                        required={newEmpForm.role === "admin" || !sendOfferOnAdd}
+                        placeholder={
+                          newEmpForm.role === "employee" && sendOfferOnAdd
+                            ? "Optional (auto-generated on Offer sign)"
+                            : "Set account password"
+                        }
                         value={newEmpForm.password}
                         onChange={(e) => setNewEmpForm({ ...newEmpForm, password: e.target.value })}
                         className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
@@ -8327,17 +8342,32 @@ export default function AdminPage() {
                   </div>
 
                   {newEmpForm.role === "employee" && (
-                    <label className="flex items-start gap-2.5 rounded-xl bg-[#FFF4EE]/70 border border-[#FFAC80]/60 p-3.5 text-xs text-[#121214] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={sendOfferOnAdd}
-                        onChange={(e) => setSendOfferOnAdd(e.target.checked)}
-                        className="mt-0.5 rounded text-[#FF5800] focus:ring-[#FF5800]"
-                      />
-                      <span>
-                        <strong>Automatically issue &amp; email Offer Letter</strong> on official Droxcare Letterhead with Digital Signature &amp; Approve/Sign portal link immediately upon creating this employee.
-                      </span>
-                    </label>
+                    <div className="space-y-2.5">
+                      <label className="flex items-start gap-2.5 rounded-xl bg-[#FFF4EE]/70 border border-[#FFAC80]/60 p-3.5 text-xs text-[#121214] cursor-pointer">
+                        <input
+                          type="radio"
+                          name="offerOnboardingMode"
+                          checked={sendOfferOnAdd}
+                          onChange={() => setSendOfferOnAdd(true)}
+                          className="mt-0.5 text-[#FF5800] focus:ring-[#FF5800]"
+                        />
+                        <span>
+                          <strong>New Hire — Send Offer Letter (Recommended):</strong> Emails the Offer Letter on official Droxcare Letterhead. The employee signs it on <code>/signup</code> (or the email link) and clicks <strong>Done</strong> to automatically receive their Portal Login Email &amp; Password.
+                        </span>
+                      </label>
+                      <label className="flex items-start gap-2.5 rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-700 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="offerOnboardingMode"
+                          checked={!sendOfferOnAdd}
+                          onChange={() => setSendOfferOnAdd(false)}
+                          className="mt-0.5 text-[#FF5800] focus:ring-[#FF5800]"
+                        />
+                        <span>
+                          <strong>Already Existing Employee — Offer Letter Not Needed:</strong> Skips the Offer Letter and activates their portal password immediately.
+                        </span>
+                      </label>
+                    </div>
                   )}
                 </div>
 
@@ -8351,6 +8381,7 @@ export default function AdminPage() {
                       setNewEmpDocsList([]);
                       setNewEmpDocTitle("");
                       setAutoGenerateCode(true);
+                      setSendOfferOnAdd(true);
                       setNewEmpForm({
                         name: "",
                         employeeCode: "",

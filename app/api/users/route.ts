@@ -9,6 +9,7 @@ import { sendSalaryAdjustmentEmail } from "@/lib/emailService";
 import { recordAuditLog } from "@/lib/auditLogger";
 import { createAndSendOfferLetterForUser } from "@/lib/offerLetterService";
 import { collectAllEmployeeCodes, generateNextEmployeeCode } from "@/lib/employeeCode";
+import { generateInitialPortalPassword } from "@/lib/onboardingSecret";
 import {
   isDirectPayslipEmployee,
   resolveSalaryConfig,
@@ -69,9 +70,17 @@ export async function POST(req: NextRequest) {
     const normalizedName = String(name ?? "").trim();
     const normalizedEmail = String(email ?? "").trim().toLowerCase();
     const rawCode = String(employeeCode ?? "").trim();
-    const normalizedPassword = String(password ?? "").trim();
+    const rawInputPassword = String(password ?? "").trim();
     const resolvedRole = role === "admin" ? "admin" : "employee";
     const resolvedEmploymentType = employmentType === "intern" ? "intern" : "employee";
+    const isExistingEmployee = Boolean(body.isExistingEmployee);
+    const shouldSendOffer =
+      !isExistingEmployee && body.sendOfferLetter !== false && resolvedRole === "employee";
+
+    const normalizedPassword =
+      shouldSendOffer && (!rawInputPassword || rawInputPassword.toUpperCase() === "AUTO")
+        ? generateInitialPortalPassword()
+        : rawInputPassword;
 
     if (!normalizedName) {
       return NextResponse.json({ error: "Employee Name is required." }, { status: 400 });
@@ -189,6 +198,7 @@ export async function POST(req: NextRequest) {
       role: resolvedRole,
       employmentType: resolvedEmploymentType,
       ...(resolvedEmploymentType === "intern" ? { stipend: totalSalary } : {}),
+      offerSigned: !shouldSendOffer,
       dateOfJoining: dojStr,
       doj: dojStr,
       designation: desigStr,
@@ -223,11 +233,12 @@ export async function POST(req: NextRequest) {
       emailSent: boolean;
       emailError?: string;
     } | null = null;
-    if (body.sendOfferLetter !== false && createdUser.role === "employee") {
+    if (shouldSendOffer) {
       try {
         offerResult = await createAndSendOfferLetterForUser({
           user: createdUser,
           adminUser: auth.user,
+          initialPassword: normalizedPassword,
         });
       } catch (offerErr) {
         console.warn("Could not automatically issue offer letter:", offerErr);

@@ -30,6 +30,7 @@ export interface User {
   isExEmployee?: boolean;
   exEmployeeAt?: string;
   exEmployeeReason?: string;
+  offerSigned?: boolean;
   photoUrl?: string;
 }
 
@@ -257,6 +258,8 @@ export interface OfferLetterRecord {
   employeeSignedAt?: string;
   emailSent?: boolean;
   emailError?: string;
+  pendingPasswordEnc?: string;
+  credentialsEmailSent?: boolean;
   createdAt: string;
   updatedAt: string;
 }

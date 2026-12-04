@@ -1859,6 +1859,7 @@ export async function sendOfferLetterEmail(params: {
   annualCtc: number;
   verificationCode: string;
   signUrl: string;
+  signupUrl?: string;
   verifyUrl: string;
   adminName?: string;
   adminEmail?: string;
@@ -1883,7 +1884,7 @@ export async function sendOfferLetterEmail(params: {
         <td style="padding:28px;">
           <h2 style="margin:0 0 10px 0;font-size:21px;color:#121214;">Welcome to Droxcare, ${safeName}!</h2>
           <p style="margin:0 0 18px 0;font-size:14px;line-height:1.65;color:#374151;">
-            We are delighted to extend your official <strong>${isIntern ? "Internship Offer Letter" : "Offer Letter"}</strong> for the role of <strong>${safeDesig}</strong> (${safeDept}). Please review the attached Offer Letter PDF and click below to <strong>approve and digitally sign</strong> your acceptance in the HRIS Portal.
+            We are delighted to extend your official <strong>${isIntern ? "Internship Offer Letter" : "Offer Letter"}</strong> for the role of <strong>${safeDesig}</strong> (${safeDept}). Please review the attached Offer Letter PDF, click below (or open the <strong>Sign Up</strong> page in the HRIS Portal), <strong>approve and digitally sign</strong> your acceptance, and press <strong>Done</strong>. Once signed, your <strong>Portal Login Email &amp; Password</strong> will be sent to your email automatically.
           </p>
           <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F8FAFC;border:1px solid #E2E8F0;border-radius:14px;margin-bottom:20px;">
             <tr>
@@ -1903,6 +1904,7 @@ export async function sendOfferLetterEmail(params: {
               Review, Approve &amp; Digitally Sign Offer &rarr;
             </a>
           </div>
+          ${params.signupUrl ? `<div style="text-align:center;font-size:12px;color:#4B5563;margin-bottom:8px;">Or sign via Portal Sign Up page: <a href="${escapeEmailHtml(params.signupUrl)}" style="color:#FF5800;font-weight:700;">Open Sign Up &amp; Enter Your Email</a></div>` : ""}
           <div style="text-align:center;font-size:12px;color:#6B7280;">
             Digital Signature Verification: <a href="${escapeEmailHtml(params.verifyUrl)}" style="color:#121214;font-weight:700;">${safeCode}</a>
           </div>
@@ -2011,6 +2013,70 @@ export async function sendSignedOfferConfirmationEmail(params: {
     html,
     extraAttachments,
     logLabel: `Signed offer confirmation (${params.employeeName})`,
+  });
+}
+
+export async function sendOnboardingCredentialsEmail(params: {
+  employeeName: string;
+  employeeEmail: string;
+  password: string;
+  loginUrl: string;
+  verificationCode: string;
+  employmentType?: "employee" | "intern";
+}): Promise<{ success: boolean; error?: string }> {
+  const safeName = escapeEmailHtml(params.employeeName);
+  const safeEmail = escapeEmailHtml(params.employeeEmail);
+  const safePassword = escapeEmailHtml(params.password);
+  const safeLoginUrl = escapeEmailHtml(params.loginUrl);
+  const safeCode = escapeEmailHtml(params.verificationCode);
+  const isIntern = params.employmentType === "intern";
+
+  const to = String(params.employeeEmail || "").trim().toLowerCase();
+  if (!to || isPlaceholderEmail(to)) {
+    return { success: false, error: "Employee email is missing or placeholder." };
+  }
+
+  const html = buildBrandedEmailShell({
+    headerSubtitle: isIntern ? "Internship Portal Login Credentials" : "Employee Portal Login Credentials",
+    badgeText: "PORTAL ACTIVATED",
+    badgeBg: "#121214",
+    accentBorderColor: "#FF5800",
+    bodyHtml: `
+      <tr>
+        <td style="padding:28px;">
+          <h2 style="margin:0 0 10px 0;font-size:21px;color:#121214;">Welcome Aboard, ${safeName}!</h2>
+          <p style="margin:0 0 18px 0;font-size:14px;line-height:1.65;color:#374151;">
+            Thank you for signing your ${isIntern ? "Internship Offer Letter" : "Offer Letter"} (Seal: <strong>${safeCode}</strong>). Your Droxcare HRIS Portal account is now active. Use the credentials below to sign in:
+          </p>
+          <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#FFF4EE;border:1px solid #FFAC80;border-radius:14px;margin-bottom:20px;">
+            <tr>
+              <td style="padding:18px 20px;">
+                <table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;color:#121214;">
+                  <tr><td style="padding:5px 0;color:#6B7280;width:150px;">Portal Email ID</td><td style="padding:5px 0;font-family:monospace;font-weight:700;">${safeEmail}</td></tr>
+                  <tr><td style="padding:5px 0;color:#6B7280;">Password</td><td style="padding:5px 0;font-family:monospace;font-weight:800;font-size:15px;color:#B83D00;">${safePassword}</td></tr>
+                </table>
+              </td>
+            </tr>
+          </table>
+          <div style="text-align:center;margin:20px 0 12px 0;">
+            <a href="${safeLoginUrl}" style="display:inline-block;background-color:#FF5800;color:#FFFFFF;text-decoration:none;font-size:14px;font-weight:800;padding:13px 28px;border-radius:12px;">
+              Sign In to HRIS Portal &rarr;
+            </a>
+          </div>
+          <p style="margin:12px 0 0 0;font-size:12px;color:#6B7280;text-align:center;">
+            For security, you can change this password anytime under <strong>Profile Settings</strong> after signing in.
+          </p>
+        </td>
+      </tr>`,
+    footerSubnote: "Confidential login credentials • Sent strictly to employee inbox",
+  });
+
+  return deliverBrandedMail({
+    to,
+    subject: `HRIS Portal — Your Login Email & Password | ${params.employeeName}`,
+    text: `Welcome to Droxcare, ${params.employeeName}!\n\nYour Offer Letter (${params.verificationCode}) is signed and your account is active.\nLogin URL: ${params.loginUrl}\nEmail ID: ${params.employeeEmail}\nPassword: ${params.password}\n\nPlease change your password in Profile Settings after logging in.`,
+    html,
+    logLabel: `Onboarding login credentials (${params.employeeName})`,
   });
 }
 

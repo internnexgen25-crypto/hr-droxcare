@@ -263,11 +263,14 @@ export default function OfferSignPage() {
                 <div className="flex items-center justify-between flex-wrap gap-3">
                   <div>
                     <h3 className="text-lg font-extrabold text-emerald-900">
-                      ✓ Offer Letter Approved &amp; Digitally Signed
+                      ✓ Done! Offer Letter Signed &amp; Account Activated
                     </h3>
                     <p className="text-xs text-emerald-700 mt-0.5">
                       Signed by <strong>{offer.employeeSignatureName}</strong> on{" "}
                       {offer.employeeSignedAt.slice(0, 19).replace("T", " ")} UTC
+                    </p>
+                    <p className="text-xs text-emerald-800 mt-1 font-medium">
+                      Your Portal Login Email (<strong>{offer.employeeEmail}</strong>) &amp; Password have been emailed to you.
                     </p>
                   </div>
                   {offer.employeeSignatureDataUrl && (
@@ -282,6 +285,9 @@ export default function OfferSignPage() {
                 {submitMsg && (
                   <p className="text-xs font-semibold text-emerald-800">{submitMsg}</p>
                 )}
+                <p className="text-xs text-emerald-800 bg-white/80 border border-emerald-200 rounded-xl px-3.5 py-2.5">
+                  Your <strong>Portal Login Email ({offer.employeeEmail}) &amp; Password</strong> have been sent to your email address. Use them on the Login page to enter your dashboard.
+                </p>
                 <div className="flex flex-wrap gap-3 pt-1">
                   <a
                     href={`/api/offers/pdf?token=${encodeURIComponent(token)}&download=1`}
@@ -362,8 +368,8 @@ export default function OfferSignPage() {
                   className="w-full py-3 rounded-xl bg-[#FF5800] hover:bg-[#E04D00] disabled:opacity-50 text-white text-sm font-bold shadow-lg shadow-[#FF5800]/20 transition-all"
                 >
                   {submitting
-                    ? "Signing & Generating Dual-Signed PDF..."
-                    : "Approve & Digitally Sign Offer Letter"}
+                    ? "Signing & Emailing Credentials..."
+                    : "Approve, Sign & Done"}
                 </button>
               </form>
             )}

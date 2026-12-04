@@ -67,6 +67,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (matchedUser.offerSigned === false) {
+      return NextResponse.json(
+        {
+          error:
+            "Please approve and digitally sign your Offer Letter first via your Offer Letter email or on the Create Account (/signup) page. Once done, your login Email & Password will be emailed automatically.",
+        },
+        { status: 403 }
+      );
+    }
+
     const pwdCheck = verifyPassword(normalizedPassword, String(matchedUser.password ?? ""));
 
     if (!pwdCheck.valid) {
