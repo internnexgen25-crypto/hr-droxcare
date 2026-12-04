@@ -956,6 +956,32 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected Offer Sign route to email credentials on Done and Signup page to support Offer Signing + Existing bypass"
   );
   console.log("[PASS] offer-sign onboarding credentials & signup bypass tests");
+
+  // 26. MS Access (.mdb) no-SQL-Express eTimeTrackLite Windows Sync Agent script generation
+  const bioSrv = loadTsModule("lib/biometricSyncServer.ts");
+  const ps1Mdb = bioSrv.buildWindowsSyncAgentPs1({
+    portalBaseUrl: "https://hrdroxcare.vercel.app",
+    cfg: {
+      enabled: true,
+      syncSecret: "dxc_bio_testkey123",
+      parallelDbType: "msaccess",
+      mdbFilePath: "C:\\Program Files (x86)\\essl\\eTimeTrackLite\\eTimeTrackLite1.mdb",
+      serverName: "localhost\\SQLEXPRESS",
+      databaseName: "eTimeTrackParallel",
+      tableName: "ParallelLogs",
+      sqlUsername: "sa",
+      pollIntervalSeconds: 30,
+      firstInOnly: true,
+    },
+  });
+  assert(
+    ps1Mdb.includes('$DbType         = "msaccess"') &&
+      ps1Mdb.includes("Microsoft.Jet.OLEDB.4.0") &&
+      ps1Mdb.includes("SysWOW64") &&
+      ps1Mdb.includes("https://hrdroxcare.vercel.app/api/biometric/punch"),
+    "Expected generated PowerShell sync agent to support MS Access .mdb without SQL Express"
+  );
+  console.log("[PASS] MS Access .mdb zero-SQL sync agent generation tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

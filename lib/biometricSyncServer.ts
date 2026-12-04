@@ -30,7 +30,8 @@ export interface BiometricDayDoc {
 
 const DEFAULT_CONFIG: Omit<BiometricSyncConfig, "syncSecret"> = {
   enabled: true,
-  parallelDbType: "mssql",
+  parallelDbType: "msaccess",
+  mdbFilePath: "C:\\Program Files (x86)\\essl\\eTimeTrackLite\\eTimeTrackLite1.mdb",
   serverName: "localhost\\SQLEXPRESS",
   databaseName: "eTimeTrackParallel",
   tableName: "ParallelLogs",
@@ -78,9 +79,15 @@ export async function saveBiometricConfig(
     ...current,
     enabled: typeof patch.enabled === "boolean" ? patch.enabled : current.enabled,
     parallelDbType:
-      patch.parallelDbType === "mysql" || patch.parallelDbType === "mssql"
+      patch.parallelDbType === "mysql" ||
+      patch.parallelDbType === "mssql" ||
+      patch.parallelDbType === "msaccess"
         ? patch.parallelDbType
         : current.parallelDbType,
+    mdbFilePath:
+      typeof patch.mdbFilePath === "string" && patch.mdbFilePath.trim()
+        ? patch.mdbFilePath.trim()
+        : current.mdbFilePath,
     serverName:
       typeof patch.serverName === "string" && patch.serverName.trim()
         ? patch.serverName.trim()
@@ -473,13 +480,16 @@ export function buildWindowsSyncAgentPs1(params: {
   const dbName = cfg.databaseName || "eTimeTrackParallel";
   const tableName = cfg.tableName || "ParallelLogs";
   const serverName = cfg.serverName || "localhost\\SQLEXPRESS";
+  const mdbPath = (cfg.mdbFilePath || "C:\\Program Files (x86)\\essl\\eTimeTrackLite\\eTimeTrackLite1.mdb").replace(/"/g, "");
   const pollSec = cfg.pollIntervalSeconds || 30;
   const sqlUser = cfg.sqlUsername || "sa";
 
   return `# =====================================================================
-# Droxcare HRIS - eSSL eTimeTrackLite Parallel Export Live Sync Agent
-# Reads new face punches from eTimeTrackLite Parallel Database Export SQL
-# table every ${pollSec}s and pushes them to the HR Portal automatically.
+# Droxcare HRIS - eSSL eTimeTrackLite Live Sync Agent (Vercel Bridge)
+# Supports:
+#   1) "msaccess" - Reads eTimeTrackLite's built-in .mdb directly (NO SQL Server Express needed!)
+#   2) "mssql"    - Reads MS SQL Server Parallel Export table (ParallelLogs)
+#   3) "mysql"    - Reads MySQL Parallel Export table (ParallelLogs)
 # Portal rule: Logs EVERY scan immediately, marks attendance ONLY on 1st face!
 # =====================================================================
 
@@ -488,7 +498,8 @@ $ErrorActionPreference = "Stop"
 # --- Configuration (auto-generated from HR Admin Portal) ---
 $PortalEndpoint = "${endpoint}"
 $ApiKey         = "${cfg.syncSecret}"
-$DbType         = "${cfg.parallelDbType}"     # "mssql" or "mysql"
+$DbType         = "${cfg.parallelDbType}"     # "msaccess", "mssql", or "mysql"
+$MdbFilePath    = "${mdbPath}"
 $SqlServer      = "${serverName}"
 $DatabaseName   = "${dbName}"
 $TableName      = "${tableName}"
@@ -497,9 +508,18 @@ $SqlPassword    = $env:ETIMETRACK_SQL_PASSWORD
 if ([string]::IsNullOrWhiteSpace($SqlPassword)) {
   $SqlPassword = "CHANGE_THIS_TO_YOUR_SQL_PASSWORD"
 }
-# Leave $UseWindowsAuth = $true if using Windows Authentication in SQL Server
 $UseWindowsAuth = $false
 $PollSeconds    = ${pollSec}
+
+# MS Access Jet OLEDB requires 32-bit PowerShell on Windows 10/11
+if ($DbType -eq "msaccess" -and [IntPtr]::Size -eq 8) {
+  $ps32 = Join-Path $env:WINDIR "SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe"
+  if (Test-Path $ps32) {
+    Write-Host "Switching to 32-bit PowerShell for built-in Windows MS Access Jet OLEDB..."
+    & $ps32 -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath
+    exit $LASTEXITCODE
+  }
+}
 
 $StateDir   = Join-Path $env:ProgramData "DroxcareBiometricSync"
 $CursorFile = Join-Path $StateDir "last_log_id.txt"
@@ -513,12 +533,125 @@ function Write-SyncLog($msg) {
   Add-Content -Path $LogFile -Value $line -ErrorAction SilentlyContinue
 }
 
+function Resolve-EsslMdbPath([string]$preferred) {
+  if ($preferred -and (Test-Path $preferred)) { return $preferred }
+  $searchRoots = @(
+    "C:\\Program Files (x86)\\essl\\eTimeTrackLite",
+    "C:\\Program Files\\essl\\eTimeTrackLite",
+    "C:\\eTimeTrackLite",
+    "C:\\essl"
+  )
+  foreach ($dir in $searchRoots) {
+    if (Test-Path $dir) {
+      $found = Get-ChildItem -Path $dir -Filter "*.mdb" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($found) { return $found.FullName }
+    }
+  }
+  return $preferred
+}
+
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-Write-SyncLog "Starting Droxcare eSSL Sync Agent -> $PortalEndpoint"
+Write-SyncLog "Starting Droxcare eSSL Sync Agent (mode=$DbType) -> $PortalEndpoint"
 
 while ($true) {
   try {
+    if ($DbType -eq "msaccess") {
+      $srcMdb = Resolve-EsslMdbPath $MdbFilePath
+      if (!(Test-Path $srcMdb)) {
+        Write-SyncLog "WAITING: Cannot find eTimeTrackLite .mdb file at '$srcMdb'. Update path in Portal Setup."
+        Start-Sleep -Seconds $PollSeconds
+        continue
+      }
+
+      # Safe read-only snapshot so eTimeTrackLite never gets file-locked
+      $snapMdb = Join-Path $env:TEMP "droxcare_ettl_snapshot.mdb"
+      Copy-Item -Path $srcMdb -Destination $snapMdb -Force
+
+      $conn = $null
+      foreach ($provider in @("Microsoft.Jet.OLEDB.4.0", "Microsoft.ACE.OLEDB.12.0")) {
+        try {
+          $tryConn = New-Object System.Data.OleDb.OleDbConnection("Provider=$provider;Data Source=$snapMdb;Mode=Read;")
+          $tryConn.Open()
+          $conn = $tryConn
+          break
+        } catch {}
+      }
+      if (-not $conn) {
+        throw "Could not open '$srcMdb'. Run using 32-bit PowerShell (C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe)."
+      }
+
+      # Read Employees code -> name lookup map if available
+      $empNameMap = @{}
+      try {
+        $empCmd = $conn.CreateCommand()
+        $empCmd.CommandText = "SELECT EmployeeCode, EmployeeName FROM Employees"
+        $empRdr = $empCmd.ExecuteReader()
+        while ($empRdr.Read()) {
+          $ec = [string]$empRdr["EmployeeCode"]
+          $en = [string]$empRdr["EmployeeName"]
+          if ($ec) { $empNameMap[$ec.Trim()] = $en.Trim() }
+        }
+        $empRdr.Close()
+      } catch {}
+
+      # Detect current month's DeviceLogs_<M>_<Y> table (or fallback to DeviceLogs)
+      $now = Get-Date
+      $mTable = "DeviceLogs_$($now.Month)_$($now.Year)"
+      $tablesSchema = $conn.GetSchema("Tables")
+      $tableNames = @()
+      foreach ($row in $tablesSchema.Rows) { $tableNames += [string]$row["TABLE_NAME"] }
+      $targetMdbTable = if ($tableNames -contains $mTable) { $mTable } elseif ($tableNames -contains "DeviceLogs") { "DeviceLogs" } else { "" }
+
+      if ($targetMdbTable) {
+        $mdbCursorFile = Join-Path $StateDir "cursor_$targetMdbTable.txt"
+        $mdbLastId = 0
+        if (Test-Path $mdbCursorFile) {
+          $rawC = Get-Content $mdbCursorFile -Raw -ErrorAction SilentlyContinue
+          if ($rawC -match '^\\d+$') { $mdbLastId = [long]$rawC }
+        }
+
+        $cmd = $conn.CreateCommand()
+        $cmd.CommandText = "SELECT TOP 200 * FROM [$targetMdbTable] WHERE DeviceLogId > $mdbLastId ORDER BY DeviceLogId ASC"
+        $reader = $cmd.ExecuteReader()
+        $batch = @()
+        $maxId = $mdbLastId
+        while ($reader.Read()) {
+          $rowId = [long]$reader["DeviceLogId"]
+          if ($rowId -gt $maxId) { $maxId = $rowId }
+          $uid = [string]$reader["UserId"]
+          $eName = if ($empNameMap.ContainsKey($uid.Trim())) { $empNameMap[$uid.Trim()] } else { "" }
+          $logDt = [datetime]$reader["LogDate"]
+          $devId = try { [string]$reader["DeviceId"] } catch { "" }
+          $vMode = try { [string]$reader["C1"] } catch { "Face" }
+          if ([string]::IsNullOrWhiteSpace($vMode)) { $vMode = "Face" }
+          $batch += @{
+            rawLogId         = "$targetMdbTable-$rowId"
+            employeeCode     = $uid
+            employeeName     = $eName
+            logDate          = $logDt.ToString("yyyy-MM-dd HH:mm:ss")
+            deviceId         = $devId
+            verificationMode = $vMode
+            source           = "etimetracklite-agent"
+          }
+        }
+        $reader.Close()
+
+        if ($batch.Count -gt 0) {
+          $payload = @{ punches = $batch } | ConvertTo-Json -Depth 5 -Compress
+          $headers = @{ "Content-Type" = "application/json"; "x-api-key" = $ApiKey }
+          $resp = Invoke-RestMethod -Uri $PortalEndpoint -Method Post -Headers $headers -Body $payload -TimeoutSec 30
+          Set-Content -Path $mdbCursorFile -Value ([string]$maxId)
+          Write-SyncLog "Synced $($batch.Count) scan(s) from $targetMdbTable -> inserted=$($resp.inserted), dup=$($resp.duplicatesSkipped)"
+        }
+      } else {
+        Write-SyncLog "INFO: Waiting for '$mTable' table in '$srcMdb' (created on 1st device download)."
+      }
+      $conn.Close()
+      Start-Sleep -Seconds $PollSeconds
+      continue
+    }
+
     $lastId = 0
     if (Test-Path $CursorFile) {
       $rawCursor = (Get-Content $CursorFile -Raw -ErrorAction SilentlyContinue)

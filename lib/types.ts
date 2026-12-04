@@ -344,7 +344,8 @@ export interface BiometricDailySummaryRow {
 export interface BiometricSyncConfig {
   enabled: boolean;
   syncSecret: string;
-  parallelDbType: "mssql" | "mysql";
+  parallelDbType: "mssql" | "mysql" | "msaccess";
+  mdbFilePath?: string;
   serverName: string;
   databaseName: string;
   tableName: string;
