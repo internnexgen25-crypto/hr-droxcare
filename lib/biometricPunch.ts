@@ -540,3 +540,68 @@ export function applyBiometricFirstInToMonthRecords(params: {
 
   return { records: finalRecords, daysMarked };
 }
+
+/**
+ * Parses standard eSSL / ZKTeco ADMS HTTP Push (`POST /iclock/cdata?table=ATTLOG&SN=...`)
+ * tab-separated attendance lines:
+ *   Format A (standard ATTLOG): PIN\tYYYY-MM-DD HH:mm:ss\tStatus\tVerify\tWorkCode\tReserved1\tReserved2
+ *   Format B (key=value lines): PIN=32\tTIME=2026-12-04 13:38:05\tSTATUS=0\tVERIFY=15
+ */
+export function parseEsslAdmsAttLog(
+  rawBody: string,
+  serialNumber = ""
+): BiometricPunchRecord[] {
+  const sn = String(serialNumber ?? "").trim();
+  const lines = String(rawBody ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const items: Array<Record<string, string>> = [];
+  for (const line of lines) {
+    // Skip ADMS protocol headers/footers like OPLOG / BIODATA / ATTPHOTO
+    if (/^(?:OPLOG|USER|FP|FACE|BIODATA|USERPIC|ATTPHOTO)\b/i.test(line)) {
+      continue;
+    }
+
+    const parts = line.split("\t");
+    if (parts.some((p) => p.includes("="))) {
+      const kv: Record<string, string> = {};
+      for (const part of parts) {
+        const eqIdx = part.indexOf("=");
+        if (eqIdx > 0) {
+          kv[part.slice(0, eqIdx).trim().toUpperCase()] = part.slice(eqIdx + 1).trim();
+        }
+      }
+      const pin = kv.PIN || kv.USERID || kv.EMPCODE || "";
+      const timeStr = kv.TIME || kv.DATETIME || kv.LOGDATE || "";
+      if (pin && timeStr) {
+        items.push({
+          employeeCode: pin,
+          logDate: timeStr,
+          direction: kv.STATUS || kv.STATE || "auto",
+          verificationMode: kv.VERIFY || kv.VERIFYMODE || "15",
+          deviceId: sn,
+          source: "essl-webhook",
+        });
+      }
+      continue;
+    }
+
+    if (parts.length >= 2) {
+      const pin = parts[0].trim();
+      const timeStr = parts[1].trim();
+      if (!pin || !timeStr) continue;
+      items.push({
+        employeeCode: pin,
+        logDate: timeStr,
+        direction: (parts[2] ?? "auto").trim(),
+        verificationMode: (parts[3] ?? "15").trim() || "15",
+        deviceId: sn,
+        source: "essl-webhook",
+      });
+    }
+  }
+
+  return normalizeIncomingPunches(items, "essl-webhook");
+}

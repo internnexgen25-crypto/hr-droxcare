@@ -351,6 +351,7 @@ export interface BiometricSyncConfig {
   tableName: string;
   sqlUsername: string;
   pollIntervalSeconds: number;
+  allowedDeviceSerials?: string;
   firstInOnly: boolean;
   lastSyncAt?: string;
   lastPunchAt?: string;

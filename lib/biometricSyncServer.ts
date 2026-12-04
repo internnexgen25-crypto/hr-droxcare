@@ -36,7 +36,8 @@ const DEFAULT_CONFIG: Omit<BiometricSyncConfig, "syncSecret"> = {
   databaseName: "eTimeTrackParallel",
   tableName: "ParallelLogs",
   sqlUsername: "sa",
-  pollIntervalSeconds: 30,
+  pollIntervalSeconds: 5,
+  allowedDeviceSerials: "",
   firstInOnly: true,
   totalPunchesSynced: 0,
   knownDevices: [],
@@ -105,9 +106,13 @@ export async function saveBiometricConfig(
         ? patch.sqlUsername.trim()
         : current.sqlUsername,
     pollIntervalSeconds:
-      typeof patch.pollIntervalSeconds === "number" && patch.pollIntervalSeconds >= 10
+      typeof patch.pollIntervalSeconds === "number" && patch.pollIntervalSeconds >= 3
         ? Math.min(3600, Math.round(patch.pollIntervalSeconds))
         : current.pollIntervalSeconds,
+    allowedDeviceSerials:
+      typeof patch.allowedDeviceSerials === "string"
+        ? patch.allowedDeviceSerials.trim()
+        : current.allowedDeviceSerials,
     firstInOnly: true,
     syncSecret: nextSecret,
     updatedAt: new Date().toISOString(),
@@ -505,7 +510,7 @@ export function buildWindowsSyncAgentPs1(params: {
   const tableName = cfg.tableName || "ParallelLogs";
   const serverName = cfg.serverName || "localhost\\SQLEXPRESS";
   const mdbPath = (cfg.mdbFilePath || "C:\\Program Files (x86)\\essl\\eTimeTrackLite\\eTimeTrackLite1.mdb").replace(/"/g, "");
-  const pollSec = cfg.pollIntervalSeconds || 30;
+  const pollSec = cfg.pollIntervalSeconds || 5;
   const sqlUser = cfg.sqlUsername || "sa";
 
   return `# =====================================================================
@@ -562,8 +567,11 @@ function Resolve-EsslMdbPath([string]$preferred) {
   $searchRoots = @(
     "C:\\Program Files (x86)\\essl\\eTimeTrackLite",
     "C:\\Program Files\\essl\\eTimeTrackLite",
+    "C:\\Program Files (x86)\\essl",
     "C:\\eTimeTrackLite",
-    "C:\\essl"
+    "C:\\essl",
+    "D:\\eTimeTrackLite",
+    "D:\\essl"
   )
   foreach ($dir in $searchRoots) {
     if (Test-Path $dir) {
@@ -574,9 +582,22 @@ function Resolve-EsslMdbPath([string]$preferred) {
   return $preferred
 }
 
+function Get-RowCol($reader, [string[]]$names, [string]$fallback = "") {
+  foreach ($n in $names) {
+    try {
+      $ord = $reader.GetOrdinal($n)
+      if ($ord -ge 0 -and -not $reader.IsDBNull($ord)) {
+        $v = [string]$reader.GetValue($ord)
+        if (-not [string]::IsNullOrWhiteSpace($v)) { return $v.Trim() }
+      }
+    } catch {}
+  }
+  return $fallback
+}
+
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-Write-SyncLog "Starting Droxcare eSSL Sync Agent (mode=$DbType) -> $PortalEndpoint"
+Write-SyncLog "Starting Droxcare eSSL Sync Agent (mode=$DbType, poll=$($PollSeconds)s) -> $PortalEndpoint"
 
 while ($true) {
   try {
@@ -609,12 +630,14 @@ while ($true) {
       $empNameMap = @{}
       try {
         $empCmd = $conn.CreateCommand()
-        $empCmd.CommandText = "SELECT EmployeeCode, EmployeeName FROM Employees"
+        $empCmd.CommandText = "SELECT * FROM Employees"
         $empRdr = $empCmd.ExecuteReader()
         while ($empRdr.Read()) {
-          $ec = [string]$empRdr["EmployeeCode"]
-          $en = [string]$empRdr["EmployeeName"]
-          if ($ec) { $empNameMap[$ec.Trim()] = $en.Trim() }
+          $en = Get-RowCol $empRdr @("EmployeeName","EmpName","Name")
+          $ec1 = Get-RowCol $empRdr @("EmployeeCode","EmpCode")
+          $ec2 = Get-RowCol $empRdr @("EmployeeCodeInDevice","DeviceCode")
+          if ($ec1 -and $en) { $empNameMap[$ec1] = $en }
+          if ($ec2 -and $en) { $empNameMap[$ec2] = $en }
         }
         $empRdr.Close()
       } catch {}
@@ -631,8 +654,11 @@ while ($true) {
         $mdbCursorFile = Join-Path $StateDir "cursor_$targetMdbTable.txt"
         $mdbLastId = 0
         if (Test-Path $mdbCursorFile) {
-          $rawC = Get-Content $mdbCursorFile -Raw -ErrorAction SilentlyContinue
-          if ($rawC -match '^\\d+$') { $mdbLastId = [long]$rawC }
+          $rawC = (Get-Content $mdbCursorFile -Raw -ErrorAction SilentlyContinue)
+          if ($rawC) {
+            $trimmedC = $rawC.Trim()
+            if ($trimmedC -match '^\\d+$') { $mdbLastId = [long]$trimmedC }
+          }
         }
 
         $cmd = $conn.CreateCommand()
@@ -643,20 +669,23 @@ while ($true) {
         while ($reader.Read()) {
           $rowId = [long]$reader["DeviceLogId"]
           if ($rowId -gt $maxId) { $maxId = $rowId }
-          $uid = [string]$reader["UserId"]
-          $eName = if ($empNameMap.ContainsKey($uid.Trim())) { $empNameMap[$uid.Trim()] } else { "" }
+          $uid = Get-RowCol $reader @("UserId","EmployeeCode","EmpCode","EnrollNumber")
+          $eName = if ($uid -and $empNameMap.ContainsKey($uid)) { $empNameMap[$uid] } else { Get-RowCol $reader @("EmployeeName","EmpName","Name") }
           $logDt = [datetime]$reader["LogDate"]
-          $devId = try { [string]$reader["DeviceId"] } catch { "" }
-          $vMode = try { [string]$reader["C1"] } catch { "Face" }
-          if ([string]::IsNullOrWhiteSpace($vMode)) { $vMode = "Face" }
-          $batch += @{
-            rawLogId         = "$targetMdbTable-$rowId"
-            employeeCode     = $uid
-            employeeName     = $eName
-            logDate          = $logDt.ToString("yyyy-MM-dd HH:mm:ss")
-            deviceId         = $devId
-            verificationMode = $vMode
-            source           = "etimetracklite-agent"
+          $devId = Get-RowCol $reader @("DeviceId","SerialNumber","SN")
+          $vMode = Get-RowCol $reader @("VerificationMode","VerifyMode","C1") "Face"
+          $dirVal = Get-RowCol $reader @("Direction","C2") "auto"
+          if ($uid) {
+            $batch += @{
+              rawLogId         = "$targetMdbTable-$rowId"
+              employeeCode     = $uid
+              employeeName     = $eName
+              logDate          = $logDt.ToString("yyyy-MM-dd HH:mm:ss")
+              deviceId         = $devId
+              direction        = $dirVal
+              verificationMode = $vMode
+              source           = "etimetracklite-agent"
+            }
           }
         }
         $reader.Close()
@@ -679,7 +708,10 @@ while ($true) {
     $lastId = 0
     if (Test-Path $CursorFile) {
       $rawCursor = (Get-Content $CursorFile -Raw -ErrorAction SilentlyContinue)
-      if ($rawCursor -match '^\\d+$') { $lastId = [long]$rawCursor }
+      if ($rawCursor) {
+        $trimmedCursor = $rawCursor.Trim()
+        if ($trimmedCursor -match '^\\d+$') { $lastId = [long]$trimmedCursor }
+      }
     }
 
     if ($DbType -eq "mssql") {

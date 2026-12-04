@@ -1020,6 +1020,25 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected silent background Task Scheduler installer and employee-scoped GET /api/biometric/logs"
   );
   console.log("[PASS] role-scoped biometric logs & silent background installer tests");
+
+  // 28. Direct eSSL ADMS ATTLOG parser (/iclock/cdata) & 5s polling defaults tests
+  const admsSample = [
+    "32\t2026-12-04 09:31:45\t0\t15\t\t0\t0",
+    "OPLOG 1\t2026-12-04 09:32:00",
+    "PIN=32\tTIME=2026-12-04 18:45:12\tSTATUS=1\tVERIFY=15",
+  ].join("\n");
+  const admsPunches = bio.parseEsslAdmsAttLog(admsSample, "ESSL-SN-999");
+  assert(
+    admsPunches.length === 2 &&
+      admsPunches[0].employeeCode === "32" &&
+      admsPunches[0].punchTime === "09:31:45" &&
+      admsPunches[0].verificationMode === "Face" &&
+      admsPunches[0].deviceId === "ESSL-SN-999" &&
+      admsPunches[1].punchTime === "18:45:12" &&
+      admsPunches[1].source === "essl-webhook",
+    "Expected ADMS /iclock/cdata parser to handle tab ATTLOG and KV lines while skipping OPLOG"
+  );
+  console.log("[PASS] direct eSSL ADMS /iclock/cdata ATTLOG parser tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

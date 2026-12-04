@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import type {
   BiometricDailySummaryRow,
   BiometricPunchRecord,
@@ -51,6 +51,8 @@ export default function BiometricSyncPanel({
   const [todayScansCount, setTodayScansCount] = useState(0);
   const [todayPresentEmployees, setTodayPresentEmployees] = useState(0);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [autoLiveRefresh, setAutoLiveRefresh] = useState(true);
+  const lastKnownScansRef = useRef<number | null>(null);
   const [reconciling, setReconciling] = useState(false);
 
   // Test Scan state
@@ -74,8 +76,8 @@ export default function BiometricSyncPanel({
     }
   }, []);
 
-  const fetchLogs = useCallback(async () => {
-    setLoadingLogs(true);
+  const fetchLogs = useCallback(async (silent = false) => {
+    if (!silent) setLoadingLogs(true);
     try {
       const params = new URLSearchParams();
       if (filterMode === "date" && selectedDate) params.set("date", selectedDate);
@@ -85,25 +87,44 @@ export default function BiometricSyncPanel({
       const res = await fetch(`/api/biometric/logs?${params.toString()}`);
       if (res.ok) {
         const data = await res.json();
+        const nextTodayCount = Number(data.todayScansCount ?? 0);
         setRawPunches(data.rawPunches ?? []);
         setDailySummary(data.dailySummary ?? []);
-        setTodayScansCount(Number(data.todayScansCount ?? 0));
+        setTodayScansCount(nextTodayCount);
         setTodayPresentEmployees(Number(data.todayPresentEmployees ?? 0));
+
+        if (
+          silent &&
+          lastKnownScansRef.current !== null &&
+          nextTodayCount > lastKnownScansRef.current
+        ) {
+          onAttendanceUpdated?.();
+        }
+        lastKnownScansRef.current = nextTodayCount;
       }
     } catch {
       // ignore
     } finally {
-      setLoadingLogs(false);
+      if (!silent) setLoadingLogs(false);
     }
-  }, [filterMode, selectedDate, selectedMonth, searchQuery]);
+  }, [filterMode, selectedDate, selectedMonth, searchQuery, onAttendanceUpdated]);
 
   useEffect(() => {
     fetchConfig();
   }, [fetchConfig]);
 
   useEffect(() => {
-    fetchLogs();
+    fetchLogs(false);
   }, [fetchLogs]);
+
+  // Real-time 5s polling while Admin portal is open so new face scans appear automatically
+  useEffect(() => {
+    if (!autoLiveRefresh) return;
+    const timer = setInterval(() => {
+      fetchLogs(true);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [autoLiveRefresh, fetchLogs]);
 
   const originUrl =
     typeof window !== "undefined" ? window.location.origin : "https://your-portal-domain.com";
@@ -137,6 +158,7 @@ export default function BiometricSyncPanel({
           tableName: config.tableName,
           sqlUsername: config.sqlUsername,
           pollIntervalSeconds: config.pollIntervalSeconds,
+          allowedDeviceSerials: config.allowedDeviceSerials ?? "",
           regenerateSecret,
         }),
       });
@@ -355,11 +377,11 @@ export default function BiometricSyncPanel({
                           <label className="block font-semibold text-gray-700 mb-1">Sync Interval (Seconds)</label>
                           <input
                             type="number"
-                            min={10}
+                            min={3}
                             max={3600}
                             value={config.pollIntervalSeconds}
                             onChange={(e) =>
-                              setConfig({ ...config, pollIntervalSeconds: Number(e.target.value) || 30 })
+                              setConfig({ ...config, pollIntervalSeconds: Number(e.target.value) || 5 })
                             }
                             className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white"
                           />
@@ -407,17 +429,30 @@ export default function BiometricSyncPanel({
                           <label className="block font-semibold text-gray-700 mb-1">Sync Interval (Seconds)</label>
                           <input
                             type="number"
-                            min={10}
+                            min={3}
                             max={3600}
                             value={config.pollIntervalSeconds}
                             onChange={(e) =>
-                              setConfig({ ...config, pollIntervalSeconds: Number(e.target.value) || 30 })
+                              setConfig({ ...config, pollIntervalSeconds: Number(e.target.value) || 5 })
                             }
                             className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white"
                           />
                         </div>
                       </>
                     )}
+
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-gray-700 mb-1">
+                        Allowed eSSL Device Serial No(s) <span className="font-normal text-gray-400">(optional, for Direct ADMS Push)</span>
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. CXM9241200123 (leave blank to match active employee codes)"
+                        value={config.allowedDeviceSerials ?? ""}
+                        onChange={(e) => setConfig({ ...config, allowedDeviceSerials: e.target.value })}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono bg-white"
+                      />
+                    </div>
 
                     <div className="sm:col-span-2 flex flex-wrap items-center gap-2 pt-1">
                       <button
@@ -538,7 +573,11 @@ export default function BiometricSyncPanel({
                     </div>
 
                     <div className="rounded-lg bg-slate-900 text-slate-100 p-2.5 font-mono text-[10px] leading-relaxed">
-                      <div className="text-emerald-400 font-bold mb-1"># Recommended (No Terminal Window Open):</div>
+                      <div className="text-emerald-400 font-bold mb-1"># Direct eSSL ADMS Cloud Server (Instant &lt;1s if device supports HTTPS):</div>
+                      <div className="text-slate-200 mb-2">
+                        Device Comm &rarr; Cloud Server: {typeof window !== "undefined" ? window.location.host : "your-app.vercel.app"} (Port 443 HTTPS &rarr; /iclock/cdata)
+                      </div>
+                      <div className="text-emerald-400 font-bold mb-1"># Office PC eTimeTrackLite Sync (No Terminal Needed):</div>
                       <div className="text-slate-200 mb-2">Right-click install-essl-background-sync.bat &rarr; Run as administrator (once). Auto-starts silently with Windows!</div>
                       <div className="text-slate-400 mb-1"># Or run manually in terminal for live testing:</div>
                       {config.parallelDbType !== "msaccess" && (
@@ -655,7 +694,19 @@ export default function BiometricSyncPanel({
 
             <button
               type="button"
-              onClick={fetchLogs}
+              onClick={() => setAutoLiveRefresh((v) => !v)}
+              className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors ${
+                autoLiveRefresh
+                  ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                  : "bg-white border-gray-300 text-gray-500"
+              }`}
+            >
+              {autoLiveRefresh ? "● Live 5s Auto" : "Live Auto Off"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => fetchLogs(false)}
               disabled={loadingLogs}
               className="px-3 py-1.5 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-xs font-semibold"
             >

@@ -40,6 +40,8 @@ export async function POST(req: NextRequest) {
       sqlUsername: typeof body?.sqlUsername === "string" ? body.sqlUsername : undefined,
       pollIntervalSeconds:
         typeof body?.pollIntervalSeconds === "number" ? body.pollIntervalSeconds : undefined,
+      allowedDeviceSerials:
+        typeof body?.allowedDeviceSerials === "string" ? body.allowedDeviceSerials : undefined,
       regenerateSecret: body?.regenerateSecret === true,
     });
 
