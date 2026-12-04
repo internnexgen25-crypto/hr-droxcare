@@ -32,6 +32,7 @@ export type PayslipInput = {
   totalDeduction: number;
   netTotal: number;
   isDirect?: boolean;
+  isIntern?: boolean;
   deductionReasons?: string[];
 };
 
@@ -300,7 +301,7 @@ export async function createPayslipPdfBytes(input: PayslipInput): Promise<Uint8A
   drawText(page, "(Rs.)", (tCol6 + tCol5) / 2, headerLine3, font, { size: 8, bold: true, align: "center" });
 
   const salaryRows = [
-    "Basic",
+    input.isIntern ? "Monthly Stipend" : "Basic",
     "HRA",
     "Other Allowance",
     "Telephone Expenses",

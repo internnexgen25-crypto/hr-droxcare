@@ -15,6 +15,16 @@ import DroxcareLoader from "@/app/components/DroxcareLoader";
 import TriangularAmbientBg from "@/app/components/TriangularAmbientBg";
 import { InstallAppButton } from "@/app/components/PwaInstallControl";
 import { ChangePasswordCard } from "@/app/components/ChangePasswordCard";
+import { AdminSignatureCard } from "@/app/components/AdminSignatureCard";
+import { EmployeeDocumentsAndLettersPanel } from "@/app/components/EmployeeDocumentsAndLettersPanel";
+import BiometricSyncPanel from "@/app/components/BiometricSyncPanel";
+import {
+  DOCUMENT_TYPE_LABELS,
+  MAX_DOCUMENTS_PER_EMPLOYEE,
+  prepareDocumentForUpload,
+} from "@/lib/documentClientUtils";
+import type { EmployeeDocumentType, EmploymentType } from "@/lib/types";
+import { collectAllEmployeeCodes, generateNextEmployeeCode } from "@/lib/employeeCode";
 import { AttendanceDayEntry, AttendanceRecord, MonthlyAttendanceData, YearHistoryEntry } from "@/types/attendance";
 import { parseAttendanceFile } from "@/utils/attendanceParser";
 import type { PayslipMonthGroup, PayslipRecord } from "@/lib/payroll";
@@ -460,125 +470,58 @@ export default function AdminPage() {
     email: "",
     password: "",
     role: "employee" as "employee" | "admin",
+    employmentType: "employee" as EmploymentType,
     designation: "",
     department: "Nexgen",
     dateOfJoining: new Date().toISOString().split("T")[0],
     basicSalary: 0,
     hra: 0,
     otherAllowances: 0,
+    stipend: 0,
     bankAccount: "",
     ifscCode: "",
     totalLeaves: 22,
   });
+  const [autoGenerateCode, setAutoGenerateCode] = useState(true);
   const [isSubmittingNewEmp, setIsSubmittingNewEmp] = useState(false);
   const [addEmpError, setAddEmpError] = useState("");
   const [addEmpSuccess, setAddEmpSuccess] = useState<any>(null);
-  const [selectedTemplate, setSelectedTemplate] = useState("");
+  const [sendOfferOnAdd, setSendOfferOnAdd] = useState(true);
+  const [newEmpDocsList, setNewEmpDocsList] = useState<
+    Array<{
+      uid: string;
+      docType: EmployeeDocumentType;
+      title: string;
+      fileName: string;
+      mimeType: string;
+      fileSize: number;
+      dataUrl: string;
+    }>
+  >([]);
+  const [newEmpDocType, setNewEmpDocType] = useState<EmployeeDocumentType>("aadhaar");
+  const [newEmpDocTitle, setNewEmpDocTitle] = useState("");
   const [selectedPendingEmp, setSelectedPendingEmp] = useState<{ name: string; employeeCode: string; months: string[] } | null>(null);
 
   const handleSelectPendingEmployee = useCallback((emp: { name: string; employeeCode: string; months: string[] }) => {
     setSelectedPendingEmp(emp);
-    setSelectedTemplate("");
     setAddEmpError("");
     setAddEmpSuccess(null);
+    setAutoGenerateCode(!emp.employeeCode);
     setNewEmpForm((prev) => ({
       ...prev,
       name: emp.name,
       employeeCode: emp.employeeCode || "",
       role: "employee",
+      employmentType: "employee",
       department: "Nexgen",
       totalLeaves: policies?.annualLeaves ?? 22,
       dateOfJoining: new Date().toISOString().split("T")[0],
       basicSalary: 0,
       hra: 0,
       otherAllowances: 0,
+      stipend: 0,
     }));
   }, [policies?.annualLeaves]);
-
-  const sampleTemplates = [
-    {
-      label: "Sr Manager Sales (Akshay Parakh - Nexgen)",
-      designation: "Sr Manager Sales",
-      department: "Nexgen",
-      basic: 42600,
-      hra: 21300,
-      other: 21100,
-      bankAccount: "50100040054868",
-      ifscCode: "HDFC0000411",
-      doj: "2019-05-01",
-    },
-    {
-      label: "Project Manager (Kunal Poojari - Nexgen)",
-      designation: "Project Manager",
-      department: "Nexgen",
-      basic: 38500,
-      hra: 30800,
-      other: 7700,
-      bankAccount: "2251234043473210",
-      ifscCode: "AUBL0002340",
-      doj: "2022-10-10",
-    },
-    {
-      label: "Accounts Manager (Priya Sharma - Nexgen)",
-      designation: "Accounts Manager",
-      department: "Nexgen",
-      basic: 13500,
-      hra: 10800,
-      other: 2700,
-      bankAccount: "2251234044664069",
-      ifscCode: "AUBL0002340",
-      doj: "2022-11-01",
-    },
-    {
-      label: "Sr Executive (Juhi Singh - Nexgen)",
-      designation: "Sr Executive",
-      department: "Nexgen",
-      basic: 10500,
-      hra: 8400,
-      other: 2100,
-      bankAccount: "5232500101348601",
-      ifscCode: "KARB0000523",
-      doj: "2024-04-02",
-    },
-    {
-      label: "Senior Manager (Pralhad Khot - Nexgen)",
-      designation: "Senior Manager",
-      department: "Nexgen",
-      basic: 19100,
-      hra: 15280,
-      other: 3820,
-      bankAccount: "344901504991",
-      ifscCode: "ICIC0003449",
-      doj: "2026-02-09",
-    },
-    {
-      label: "Software Developer (Yash Parmar - Nexgen)",
-      designation: "Software Developer",
-      department: "Nexgen",
-      basic: 1500,
-      hra: 0,
-      other: 0,
-      bankAccount: "25320100048258",
-      ifscCode: "BARB0BHAEAS",
-      doj: "2025-01-01",
-    },
-  ];
-
-  function applyTemplate(idx: number) {
-    const t = sampleTemplates[idx];
-    if (!t) return;
-    setNewEmpForm((prev) => ({
-      ...prev,
-      designation: t.designation,
-      department: t.department,
-      basicSalary: t.basic,
-      hra: t.hra,
-      otherAllowances: t.other,
-      bankAccount: t.bankAccount,
-      ifscCode: t.ifscCode,
-      dateOfJoining: t.doj || prev.dateOfJoining,
-    }));
-  }
 
   function applySplit(percentBasic: number, percentHra: number, percentOther: number) {
     const currentTotal = (Number(newEmpForm.basicSalary) || 0) + (Number(newEmpForm.hra) || 0) + (Number(newEmpForm.otherAllowances) || 0);
@@ -614,14 +557,28 @@ export default function AdminPage() {
 
     setIsSubmittingNewEmp(true);
     try {
-      const gross = (Number(newEmpForm.basicSalary) || 0) + (Number(newEmpForm.hra) || 0) + (Number(newEmpForm.otherAllowances) || 0);
+      const isIntern = newEmpForm.role === "employee" && newEmpForm.employmentType === "intern";
+      const gross = isIntern
+        ? Number(newEmpForm.stipend) || 0
+        : (Number(newEmpForm.basicSalary) || 0) + (Number(newEmpForm.hra) || 0) + (Number(newEmpForm.otherAllowances) || 0);
+      const effectiveCode =
+        autoGenerateCode || !newEmpForm.employeeCode.trim()
+          ? "AUTO"
+          : newEmpForm.employeeCode.trim();
       const res = await fetch("/api/users", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...newEmpForm,
+          employeeCode: effectiveCode,
+          employmentType: newEmpForm.role === "admin" ? "employee" : newEmpForm.employmentType,
+          stipend: isIntern ? Number(newEmpForm.stipend) || 0 : 0,
+          basicSalary: isIntern ? Number(newEmpForm.stipend) || 0 : Number(newEmpForm.basicSalary) || 0,
+          hra: isIntern ? 0 : Number(newEmpForm.hra) || 0,
+          otherAllowances: isIntern ? 0 : Number(newEmpForm.otherAllowances) || 0,
           salary: gross,
           totalLeaves: Number(newEmpForm.totalLeaves) || (policies?.annualLeaves ?? 22),
+          sendOfferLetter: sendOfferOnAdd,
         }),
       });
       const data = await res.json();
@@ -629,7 +586,46 @@ export default function AdminPage() {
         setAddEmpError(data.error || "Failed to add employee.");
         return;
       }
-      setAddEmpSuccess(data.user);
+
+      let docsUploadedCount = 0;
+      const docErrors: string[] = [];
+      for (const fileObj of newEmpDocsList.slice(0, MAX_DOCUMENTS_PER_EMPLOYEE)) {
+        if (!data.user?.id) continue;
+        try {
+          const dRes = await fetch("/api/documents", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              userId: data.user.id,
+              docType: fileObj.docType,
+              title: fileObj.title || DOCUMENT_TYPE_LABELS[fileObj.docType],
+              fileName: fileObj.fileName,
+              mimeType: fileObj.mimeType,
+              fileSize: fileObj.fileSize,
+              dataUrl: fileObj.dataUrl,
+            }),
+          });
+          if (dRes.ok) {
+            docsUploadedCount += 1;
+          } else {
+            const dj = await dRes.json().catch(() => ({}));
+            docErrors.push(`${fileObj.title}: ${dj.error || "failed"}`);
+          }
+        } catch {
+          docErrors.push(`${fileObj.title}: upload error`);
+        }
+      }
+
+      setAddEmpSuccess({
+        ...data.user,
+        offerLetter: data.offerLetter,
+        offerEmailSent: data.offerEmailSent,
+        offerEmailError: data.offerEmailError,
+        docsUploadedCount,
+        docsError: docErrors.join("; "),
+      });
+      setNewEmpDocsList([]);
+      setNewEmpDocTitle("");
       setSelectedPendingEmp(null);
       setRejoiningFromExEmp(null);
       await fetchEmployees();
@@ -1848,23 +1844,27 @@ export default function AdminPage() {
   // ─── Prefill Add Employee for a Rejoining Ex-Employee (forces new ID/password)
   function handleRejoinExEmployee(exEmp: Omit<User, "password">) {
     const sal = getEmployeeSalarySummary(exEmp);
+    const isRejoinIntern = exEmp.employmentType === "intern";
+    const stipendVal = isRejoinIntern ? Number(exEmp.stipend ?? sal.totalMonthlySalary ?? 0) : 0;
     setRejoiningFromExEmp(exEmp);
     setSelectedPendingEmp(null);
-    setSelectedTemplate("");
     setAddEmpError("");
     setAddEmpSuccess(null);
+    setAutoGenerateCode(true);
     setNewEmpForm({
       name: exEmp.name || "",
       employeeCode: "",
       email: "",
       password: "",
       role: "employee",
+      employmentType: isRejoinIntern ? "intern" : "employee",
       designation: exEmp.designation || "",
       department: exEmp.department || "Nexgen",
       dateOfJoining: new Date().toISOString().split("T")[0],
-      basicSalary: sal.basic,
-      hra: sal.hra,
-      otherAllowances: sal.otherAllowances,
+      basicSalary: isRejoinIntern ? stipendVal : sal.basic,
+      hra: isRejoinIntern ? 0 : sal.hra,
+      otherAllowances: isRejoinIntern ? 0 : sal.otherAllowances,
+      stipend: stipendVal,
       bankAccount: exEmp.bankAccount || "",
       ifscCode: exEmp.ifscCode || "",
       totalLeaves: policies?.annualLeaves ?? 22,
@@ -3675,9 +3675,13 @@ export default function AdminPage() {
                             <td className="hidden sm:table-cell px-3 sm:px-5 py-3 sm:py-4">
                               {row.registered && emp ? (
                                 <span className={`inline-block px-2.5 py-1 rounded-full text-xs font-medium ${
-                                  emp.role === "admin" ? "bg-purple-100 text-purple-700" : "bg-blue-100 text-blue-700"
+                                  emp.role === "admin"
+                                    ? "bg-purple-100 text-purple-700"
+                                    : emp.employmentType === "intern"
+                                      ? "bg-teal-100 text-teal-800"
+                                      : "bg-blue-100 text-blue-700"
                                 }`}>
-                                  {emp.role}
+                                  {emp.role === "admin" ? "admin" : emp.employmentType === "intern" ? "intern" : "employee"}
                                 </span>
                               ) : <span className="text-gray-300 text-xs">—</span>}
                             </td>
@@ -3698,13 +3702,15 @@ export default function AdminPage() {
                                     )}
                                   </div>
                                   <div className="text-[11px] font-medium text-emerald-700 leading-tight mt-0.5">
-                                    Net amount Payable for the month
+                                    {emp?.employmentType === "intern" ? "Net Stipend Payable" : "Net amount Payable for the month"}
                                   </div>
                                   <div className="text-[10px] text-slate-500 leading-tight">
-                                    (Subject to TDS, as applicable)
+                                    {emp?.employmentType === "intern" ? "(Intern · No PT Deduction)" : "(Subject to TDS, as applicable)"}
                                   </div>
                                   <div className="text-[10px] text-slate-400 mt-0.5 whitespace-nowrap">
-                                    Gross ₹{inHandSal.grossAmount.toLocaleString("en-IN")} · Basic ₹{empSal.basic.toLocaleString("en-IN")}
+                                    {emp?.employmentType === "intern"
+                                      ? `Stipend ₹${inHandSal.grossAmount.toLocaleString("en-IN")}`
+                                      : `Gross ₹${inHandSal.grossAmount.toLocaleString("en-IN")} · Basic ₹${empSal.basic.toLocaleString("en-IN")}`}
                                   </div>
                                 </div>
                               ) : (
@@ -4835,6 +4841,15 @@ export default function AdminPage() {
                   <p className="text-xs text-gray-400 mt-3">Source: {activeMonthData.fileName} · Click any row to edit values.</p>
                 </div>
               )}
+
+              {/* eSSL Face Recognition & eTimeTrackLite Daily Attendance Log */}
+              <BiometricSyncPanel
+                selectedMonth={selectedMonth}
+                employees={employees}
+                onAttendanceUpdated={async () => {
+                  await Promise.all([fetchMonthlyAttendance(), fetchPayslipGroups()]);
+                }}
+              />
             </div>
           );
         })()}
@@ -7579,44 +7594,29 @@ export default function AdminPage() {
 
         {/* ── Add Employee Tab ─────────────────────────────────────────────── */}
         {activeTab === "add-employee" && (() => {
-          const grossSalary = (Number(newEmpForm.basicSalary) || 0) + (Number(newEmpForm.hra) || 0) + (Number(newEmpForm.otherAllowances) || 0);
+          const isIntern = newEmpForm.role === "employee" && newEmpForm.employmentType === "intern";
+          const grossSalary = isIntern
+            ? (Number(newEmpForm.stipend) || 0)
+            : (Number(newEmpForm.basicSalary) || 0) + (Number(newEmpForm.hra) || 0) + (Number(newEmpForm.otherAllowances) || 0);
+          const autoSuggestedCode = generateNextEmployeeCode({
+            existingCodes: collectAllEmployeeCodes({ users: employees, monthlyAttendance }),
+            employmentType: newEmpForm.role === "admin" ? "employee" : newEmpForm.employmentType,
+            role: newEmpForm.role,
+          });
 
           return (
             <div className="max-w-4xl mx-auto space-y-6">
               {/* Header Card */}
               <div className="bg-white rounded-xl sm:rounded-2xl border border-gray-200 p-6 sm:p-8 shadow-sm">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div>
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-[#FFF4EE] text-[#FF5800] flex items-center justify-center font-bold text-xl">
-                        +
-                      </div>
-                      <div>
-                        <h2 className="text-xl sm:text-2xl font-bold text-gray-800">Add New Employee</h2>
-                        <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
-                          Register a new employee with their required salary structure, bank account, and job details.
-                        </p>
-                      </div>
-                    </div>
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-[#FFF4EE] text-[#FF5800] flex items-center justify-center font-bold text-xl">
+                    +
                   </div>
-
-                  {/* Template Picker */}
-                  <div className="flex items-center gap-2 bg-[#FFF4EE] border border-[#FFAC80]/40 rounded-xl p-2 shrink-0">
-                    <span className="text-xs font-semibold text-[#B83D00] whitespace-nowrap pl-1">Prefill:</span>
-                    <select
-                      value={selectedTemplate}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setSelectedTemplate(val);
-                        if (val !== "") applyTemplate(Number(val));
-                      }}
-                      className="text-xs bg-white border border-[#FFAC80]/60 rounded-lg px-2.5 py-1.5 text-gray-700 focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
-                    >
-                      <option value="">— Select sample template —</option>
-                      {sampleTemplates.map((tmpl, idx) => (
-                        <option key={idx} value={idx}>{tmpl.label}</option>
-                      ))}
-                    </select>
+                  <div>
+                    <h2 className="text-xl sm:text-2xl font-bold text-gray-800">Add New Employee</h2>
+                    <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
+                      Register a new employee with their required salary structure, bank account, KYC documents, and auto Offer Letter.
+                    </p>
                   </div>
                 </div>
               </div>
@@ -7734,6 +7734,51 @@ export default function AdminPage() {
                         <strong>{addEmpSuccess.name}</strong> has been saved to the database with Employee Code <strong>{addEmpSuccess.employeeCode || "—"}</strong>.
                         Their salary breakdown and bank details are connected and ready for automated payslip generation.
                       </p>
+                      {addEmpSuccess.offerLetter && (
+                        <div className="mt-2.5 rounded-xl bg-white/90 border border-emerald-200 px-3.5 py-2.5 text-xs text-slate-700 space-y-1.5">
+                          <div>
+                            {addEmpSuccess.offerEmailSent ? (
+                              <span className="font-bold text-emerald-700">
+                                ✓ Official Offer Letter ({addEmpSuccess.offerLetter.verificationCode}) automatically emailed to {addEmpSuccess.email} with Approve &amp; Sign link!
+                              </span>
+                            ) : (
+                              <span className="font-semibold text-amber-700">
+                                Offer Letter created ({addEmpSuccess.offerLetter.verificationCode}), but email delivery failed: {addEmpSuccess.offerEmailError || "SMTP error"}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {addEmpSuccess.offerLetter.id && (
+                              <a
+                                href={`/api/offers/pdf?offerId=${encodeURIComponent(addEmpSuccess.offerLetter.id)}&download=1`}
+                                className="px-2.5 py-1 rounded-lg bg-[#121214] hover:bg-[#FF5800] text-white font-bold"
+                              >
+                                Download Offer PDF
+                              </a>
+                            )}
+                            {addEmpSuccess.offerLetter.signToken && (
+                              <a
+                                href={`/offer/${encodeURIComponent(addEmpSuccess.offerLetter.signToken)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-2.5 py-1 rounded-lg bg-[#FFF4EE] border border-[#FFAC80] text-[#B83D00] font-bold"
+                              >
+                                Open Approve &amp; Sign Page ↗
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      {addEmpSuccess.docsUploadedCount > 0 && (
+                        <p className="text-xs font-semibold text-emerald-700 mt-2">
+                          ✓ {addEmpSuccess.docsUploadedCount} KYC document(s) stored in portal.
+                        </p>
+                      )}
+                      {addEmpSuccess.docsError && (
+                        <p className="text-xs font-semibold text-amber-700 mt-1">
+                          Document note: {addEmpSuccess.docsError}
+                        </p>
+                      )}
                       <div className="mt-4 flex flex-wrap gap-3">
                         <button
                           onClick={() => setActiveTab("employees")}
@@ -7750,19 +7795,23 @@ export default function AdminPage() {
                         <button
                           onClick={() => {
                             setAddEmpSuccess(null);
-                            setSelectedTemplate("");
+                            setNewEmpDocsList([]);
+                            setNewEmpDocTitle("");
+                            setAutoGenerateCode(true);
                             setNewEmpForm({
                               name: "",
                               employeeCode: "",
                               email: "",
                               password: "",
                               role: "employee",
+                              employmentType: "employee",
                               designation: "",
                               department: "Nexgen",
                               dateOfJoining: new Date().toISOString().split("T")[0],
                               basicSalary: 0,
                               hra: 0,
                               otherAllowances: 0,
+                              stipend: 0,
                               bankAccount: "",
                               ifscCode: "",
                               totalLeaves: policies?.annualLeaves ?? 22,
@@ -7816,17 +7865,48 @@ export default function AdminPage() {
                     </div>
 
                     <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                        Employee Code <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="e.g. 101 or EMP01"
-                        value={newEmpForm.employeeCode}
-                        onChange={(e) => setNewEmpForm({ ...newEmpForm, employeeCode: e.target.value })}
-                        className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
-                      />
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <label className="block text-xs font-semibold text-gray-700">
+                          Employee Code <span className="text-red-500">*</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (autoGenerateCode) {
+                              setAutoGenerateCode(false);
+                              setNewEmpForm((prev) => ({
+                                ...prev,
+                                employeeCode: prev.employeeCode || autoSuggestedCode,
+                              }));
+                            } else {
+                              setAutoGenerateCode(true);
+                              setNewEmpForm((prev) => ({ ...prev, employeeCode: "" }));
+                            }
+                          }}
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors ${
+                            autoGenerateCode
+                              ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                              : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+                          }`}
+                        >
+                          {autoGenerateCode ? "Auto (Edit)" : "Use Auto"}
+                        </button>
+                      </div>
+                      {autoGenerateCode ? (
+                        <div className="w-full px-3.5 py-2.5 border border-emerald-200 bg-emerald-50/70 rounded-xl text-sm font-mono font-bold text-emerald-900 flex items-center justify-between gap-2">
+                          <span>{autoSuggestedCode}</span>
+                          <span className="text-[10px] font-sans font-semibold text-emerald-700">Auto-assigned</span>
+                        </div>
+                      ) : (
+                        <input
+                          type="text"
+                          required
+                          placeholder={`e.g. ${autoSuggestedCode}`}
+                          value={newEmpForm.employeeCode}
+                          onChange={(e) => setNewEmpForm({ ...newEmpForm, employeeCode: e.target.value })}
+                          className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+                        />
+                      )}
                     </div>
 
                     <div>
@@ -7835,7 +7915,14 @@ export default function AdminPage() {
                       </label>
                       <select
                         value={newEmpForm.role}
-                        onChange={(e) => setNewEmpForm({ ...newEmpForm, role: e.target.value as "employee" | "admin" })}
+                        onChange={(e) => {
+                          const nextRole = e.target.value as "employee" | "admin";
+                          setNewEmpForm({
+                            ...newEmpForm,
+                            role: nextRole,
+                            employmentType: nextRole === "admin" ? "employee" : newEmpForm.employmentType,
+                          });
+                        }}
                         className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
                       >
                         <option value="employee">Employee</option>
@@ -7843,7 +7930,24 @@ export default function AdminPage() {
                       </select>
                     </div>
 
-                    <div className="sm:col-span-2">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                        Employment Type <span className="text-red-500">*</span>
+                      </label>
+                      <select
+                        disabled={newEmpForm.role === "admin"}
+                        value={newEmpForm.role === "admin" ? "employee" : newEmpForm.employmentType}
+                        onChange={(e) =>
+                          setNewEmpForm({ ...newEmpForm, employmentType: e.target.value as EmploymentType })
+                        }
+                        className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm bg-white disabled:bg-gray-100 disabled:text-gray-500 focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+                      >
+                        <option value="employee">Full-Time Employee</option>
+                        <option value="intern">Intern (Monthly Stipend)</option>
+                      </select>
+                    </div>
+
+                    <div>
                       <label className="block text-xs font-semibold text-gray-700 mb-1.5">
                         Email Address <span className="text-red-500">*</span>
                       </label>
@@ -7937,111 +8041,149 @@ export default function AdminPage() {
                   </div>
                 </div>
 
-                {/* 3. Salary Structure (Master Salary Config) */}
+                {/* 3. Salary Structure / Intern Stipend */}
                 <div className="bg-white rounded-xl sm:rounded-2xl border border-gray-200 p-6 sm:p-8 shadow-sm space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-3">
                     <h3 className="text-base sm:text-lg font-bold text-gray-900 flex items-center gap-2">
                       <span className="w-2.5 h-2.5 rounded-full bg-emerald-600"></span>
-                      3. Salary Breakdown (Master Configuration)
+                      {isIntern
+                        ? "3. Monthly Stipend (Internship Compensation)"
+                        : "3. Salary Breakdown (Master Configuration)"}
                     </h3>
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="text-gray-500 font-medium">Quick Split:</span>
-                      <button
-                        type="button"
-                        onClick={() => applySplit(0.5, 0.4, 0.1)}
-                        className="px-2.5 py-1 bg-gray-100 hover:bg-[#FFF4EE] hover:text-[#FF5800] rounded-lg font-medium transition-colors"
-                      >
-                        50% / 40% / 10%
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const basic = Number(newEmpForm.basicSalary) || 0;
-                          setNewEmpForm({
-                            ...newEmpForm,
-                            hra: Math.round(basic * 0.8),
-                            otherAllowances: Math.round(basic * 0.2),
-                          });
-                        }}
-                        className="px-2.5 py-1 bg-gray-100 hover:bg-[#FFF4EE] hover:text-[#FF5800] rounded-lg font-medium transition-colors"
-                      >
-                        Auto HRA (80%)
-                      </button>
-                    </div>
+                    {!isIntern ? (
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className="text-gray-500 font-medium">Quick Split:</span>
+                        <button
+                          type="button"
+                          onClick={() => applySplit(0.5, 0.4, 0.1)}
+                          className="px-2.5 py-1 bg-gray-100 hover:bg-[#FFF4EE] hover:text-[#FF5800] rounded-lg font-medium transition-colors"
+                        >
+                          50% / 40% / 10%
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const basic = Number(newEmpForm.basicSalary) || 0;
+                            setNewEmpForm({
+                              ...newEmpForm,
+                              hra: Math.round(basic * 0.8),
+                              otherAllowances: Math.round(basic * 0.2),
+                            });
+                          }}
+                          className="px-2.5 py-1 bg-gray-100 hover:bg-[#FFF4EE] hover:text-[#FF5800] rounded-lg font-medium transition-colors"
+                        >
+                          Auto HRA (80%)
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="px-2.5 py-1 rounded-full bg-teal-50 border border-teal-200 text-teal-800 text-xs font-bold">
+                        Intern · Flat Stipend (No PT)
+                      </span>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                        Basic Salary (₹) <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        required
-                        placeholder="e.g. 42600"
-                        value={newEmpForm.basicSalary || ""}
-                        onChange={(e) => setNewEmpForm({ ...newEmpForm, basicSalary: Number(e.target.value) })}
-                        className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
-                      />
+                  {isIntern ? (
+                    <div className="space-y-4">
+                      <div className="max-w-sm">
+                        <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                          Monthly Stipend (₹) <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          required
+                          placeholder="e.g. 12000"
+                          value={newEmpForm.stipend || ""}
+                          onChange={(e) => setNewEmpForm({ ...newEmpForm, stipend: Number(e.target.value) })}
+                          className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+                        />
+                      </div>
+                      <div className="bg-gradient-to-r from-teal-50 to-[#F4F5F7] border border-teal-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <span className="text-xs font-semibold text-teal-800 uppercase tracking-wider">Total Monthly Internship Stipend</span>
+                          <p className="text-xs text-teal-700 mt-0.5">Fixed monthly stipend without Basic/HRA split or Professional Tax deduction (pro-rated by attendance)</p>
+                        </div>
+                        <div className="text-2xl font-black text-teal-900">
+                          ₹{grossSalary.toLocaleString("en-IN")}
+                        </div>
+                      </div>
                     </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                            Basic Salary (₹) <span className="text-red-500">*</span>
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            required
+                            placeholder="e.g. 42600"
+                            value={newEmpForm.basicSalary || ""}
+                            onChange={(e) => setNewEmpForm({ ...newEmpForm, basicSalary: Number(e.target.value) })}
+                            className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+                          />
+                        </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                        House Rent Allowance / HRA (₹)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        placeholder="e.g. 21300"
-                        value={newEmpForm.hra || ""}
-                        onChange={(e) => setNewEmpForm({ ...newEmpForm, hra: Number(e.target.value) })}
-                        className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
-                      />
-                    </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                            House Rent Allowance / HRA (₹)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            placeholder="e.g. 21300"
+                            value={newEmpForm.hra || ""}
+                            onChange={(e) => setNewEmpForm({ ...newEmpForm, hra: Number(e.target.value) })}
+                            className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+                          />
+                        </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                        Other Allowances (₹)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        placeholder="e.g. 21100"
-                        value={newEmpForm.otherAllowances || ""}
-                        onChange={(e) => setNewEmpForm({ ...newEmpForm, otherAllowances: Number(e.target.value) })}
-                        className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
-                      />
-                    </div>
-                  </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                            Other Allowances (₹)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            placeholder="e.g. 21100"
+                            value={newEmpForm.otherAllowances || ""}
+                            onChange={(e) => setNewEmpForm({ ...newEmpForm, otherAllowances: Number(e.target.value) })}
+                            className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+                          />
+                        </div>
+                      </div>
 
-                  {/* Live Gross Salary Display */}
-                  <div className="bg-gradient-to-r from-[#FFF4EE] to-[#F4F5F7] border border-[#FFAC80]/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <span className="text-xs font-semibold text-[#B83D00] uppercase tracking-wider">Total Gross Monthly Salary</span>
-                      <p className="text-xs text-[#FF5800] mt-0.5">Sum of Basic + HRA + Other Allowances</p>
-                    </div>
-                    <div className="text-2xl font-black text-[#B83D00]">
-                      ₹{grossSalary.toLocaleString("en-IN")}
-                    </div>
-                  </div>
+                      {/* Live Gross Salary Display */}
+                      <div className="bg-gradient-to-r from-[#FFF4EE] to-[#F4F5F7] border border-[#FFAC80]/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <span className="text-xs font-semibold text-[#B83D00] uppercase tracking-wider">Total Gross Monthly Salary</span>
+                          <p className="text-xs text-[#FF5800] mt-0.5">Sum of Basic + HRA + Other Allowances</p>
+                        </div>
+                        <div className="text-2xl font-black text-[#B83D00]">
+                          ₹{grossSalary.toLocaleString("en-IN")}
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 {/* 4. Bank & Payment Details */}
                 <div className="bg-white rounded-xl sm:rounded-2xl border border-gray-200 p-6 sm:p-8 shadow-sm space-y-5">
                   <h3 className="text-base sm:text-lg font-bold text-gray-900 border-b border-gray-100 pb-3 flex items-center gap-2">
                     <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
-                    4. Bank & Statutory Information
+                    4. Bank &amp; Statutory Information
                   </h3>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                        Bank Account Number <span className="text-red-500">*</span>
+                        Bank Account Number {!isIntern ? <span className="text-red-500">*</span> : <span className="text-gray-400 font-normal">(optional for intern)</span>}
                       </label>
                       <input
                         type="text"
-                        required
+                        required={!isIntern}
                         placeholder="e.g. 50100040054868"
                         value={newEmpForm.bankAccount}
                         onChange={(e) => setNewEmpForm({ ...newEmpForm, bankAccount: e.target.value })}
@@ -8051,11 +8193,11 @@ export default function AdminPage() {
 
                     <div>
                       <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                        IFSC Code <span className="text-red-500">*</span>
+                        IFSC Code {!isIntern ? <span className="text-red-500">*</span> : <span className="text-gray-400 font-normal">(optional for intern)</span>}
                       </label>
                       <input
                         type="text"
-                        required
+                        required={!isIntern}
                         placeholder="e.g. HDFC0000411"
                         value={newEmpForm.ifscCode}
                         onChange={(e) => setNewEmpForm({ ...newEmpForm, ifscCode: e.target.value.toUpperCase() })}
@@ -8065,6 +8207,140 @@ export default function AdminPage() {
                   </div>
                 </div>
 
+                {/* 5. KYC Documents (Up to 5 Documents) & Offer Letter Dispatch */}
+                <div className="bg-white rounded-xl sm:rounded-2xl border border-gray-200 p-6 sm:p-8 shadow-sm space-y-5">
+                  <div className="flex items-center justify-between gap-2 border-b border-gray-100 pb-3 flex-wrap">
+                    <h3 className="text-base sm:text-lg font-bold text-gray-900 flex items-center gap-2">
+                      <span className="w-2.5 h-2.5 rounded-full bg-purple-600"></span>
+                      5. KYC Documents &amp; Auto Offer Letter
+                    </h3>
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                        newEmpDocsList.length >= MAX_DOCUMENTS_PER_EMPLOYEE
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-purple-50 text-purple-700"
+                      }`}
+                    >
+                      {newEmpDocsList.length} / {MAX_DOCUMENTS_PER_EMPLOYEE} Documents Added
+                    </span>
+                  </div>
+
+                  {/* Multi-document picker row */}
+                  <div className="rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                      <select
+                        value={newEmpDocType}
+                        disabled={newEmpDocsList.length >= MAX_DOCUMENTS_PER_EMPLOYEE}
+                        onChange={(e) => setNewEmpDocType(e.target.value as EmployeeDocumentType)}
+                        className="sm:col-span-4 px-3 py-2 border border-gray-300 rounded-xl bg-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#FF5800] disabled:opacity-50"
+                      >
+                        <option value="aadhaar">Aadhaar Card</option>
+                        <option value="pan">PAN Card</option>
+                        <option value="bankCopy">Bank Details Copy / Cancelled Cheque</option>
+                        <option value="other">Other KYC Document</option>
+                      </select>
+                      <input
+                        type="text"
+                        disabled={newEmpDocsList.length >= MAX_DOCUMENTS_PER_EMPLOYEE}
+                        value={newEmpDocTitle}
+                        onChange={(e) => setNewEmpDocTitle(e.target.value)}
+                        placeholder={`Label (default: ${DOCUMENT_TYPE_LABELS[newEmpDocType]})`}
+                        className="sm:col-span-5 px-3 py-2 border border-gray-300 rounded-xl bg-white text-xs focus:outline-none focus:ring-2 focus:ring-[#FF5800] disabled:opacity-50"
+                      />
+                      <label
+                        className={`sm:col-span-3 px-3 py-2 rounded-xl text-xs font-bold text-center transition-colors ${
+                          newEmpDocsList.length >= MAX_DOCUMENTS_PER_EMPLOYEE
+                            ? "bg-gray-200 text-gray-500 cursor-not-allowed"
+                            : "bg-[#121214] hover:bg-[#FF5800] text-white cursor-pointer"
+                        }`}
+                      >
+                        <span>
+                          {newEmpDocsList.length >= MAX_DOCUMENTS_PER_EMPLOYEE
+                            ? "5 / 5 Limit Reached"
+                            : "+ Add Document"}
+                        </span>
+                        {newEmpDocsList.length < MAX_DOCUMENTS_PER_EMPLOYEE && (
+                          <input
+                            type="file"
+                            accept=".pdf,image/png,image/jpeg,image/webp"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = "";
+                              if (!f) return;
+                              if (newEmpDocsList.length >= MAX_DOCUMENTS_PER_EMPLOYEE) return;
+                              try {
+                                const prepared = await prepareDocumentForUpload(f);
+                                setNewEmpDocsList((prev) => [
+                                  ...prev,
+                                  {
+                                    uid: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                                    docType: newEmpDocType,
+                                    title: newEmpDocTitle.trim() || DOCUMENT_TYPE_LABELS[newEmpDocType],
+                                    ...prepared,
+                                  },
+                                ]);
+                                setNewEmpDocTitle("");
+                              } catch (err) {
+                                setAddEmpError(
+                                  err instanceof Error ? err.message : "Invalid document file."
+                                );
+                              }
+                            }}
+                          />
+                        )}
+                      </label>
+                    </div>
+
+                    {newEmpDocsList.length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        {newEmpDocsList.map((docItem, idx) => (
+                          <div
+                            key={docItem.uid}
+                            className="flex items-center justify-between gap-2 bg-white border border-gray-200 rounded-xl px-3 py-2 text-xs"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="text-[10px] font-bold text-gray-400">#{idx + 1}</span>
+                              <span className="px-2 py-0.5 rounded-full bg-[#FFF4EE] text-[#B83D00] text-[10px] font-bold shrink-0">
+                                {DOCUMENT_TYPE_LABELS[docItem.docType]}
+                              </span>
+                              <span className="font-bold text-gray-800 truncate">{docItem.title}</span>
+                              <span className="text-gray-500 truncate">
+                                ({docItem.fileName}, {Math.max(1, Math.round(docItem.fileSize / 1024))} KB)
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setNewEmpDocsList((prev) =>
+                                  prev.filter((d) => d.uid !== docItem.uid)
+                                )
+                              }
+                              className="text-rose-600 hover:underline font-bold shrink-0"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {newEmpForm.role === "employee" && (
+                    <label className="flex items-start gap-2.5 rounded-xl bg-[#FFF4EE]/70 border border-[#FFAC80]/60 p-3.5 text-xs text-[#121214] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={sendOfferOnAdd}
+                        onChange={(e) => setSendOfferOnAdd(e.target.checked)}
+                        className="mt-0.5 rounded text-[#FF5800] focus:ring-[#FF5800]"
+                      />
+                      <span>
+                        <strong>Automatically issue &amp; email Offer Letter</strong> on official Droxcare Letterhead with Digital Signature &amp; Approve/Sign portal link immediately upon creating this employee.
+                      </span>
+                    </label>
+                  )}
+                </div>
+
                 {/* Submit Action */}
                 <div className="flex items-center justify-end gap-3 pt-2">
                   <button
@@ -8072,19 +8348,23 @@ export default function AdminPage() {
                     onClick={() => {
                       setAddEmpError("");
                       setAddEmpSuccess(null);
-                      setSelectedTemplate("");
+                      setNewEmpDocsList([]);
+                      setNewEmpDocTitle("");
+                      setAutoGenerateCode(true);
                       setNewEmpForm({
                         name: "",
                         employeeCode: "",
                         email: "",
                         password: "",
                         role: "employee",
+                        employmentType: "employee",
                         designation: "",
                         department: "Nexgen",
                         dateOfJoining: new Date().toISOString().split("T")[0],
                         basicSalary: 0,
                         hra: 0,
                         otherAllowances: 0,
+                        stipend: 0,
                         bankAccount: "",
                         ifscCode: "",
                         totalLeaves: policies?.annualLeaves ?? 22,
@@ -8332,6 +8612,8 @@ export default function AdminPage() {
                   expectedUserId={currentUser.id}
                   preferredRole="admin"
                 />
+
+                <AdminSignatureCard defaultName={currentUser.name} />
               </div>
             </div>
           </div>
@@ -10044,6 +10326,15 @@ export default function AdminPage() {
                       )}
                     </div>
                   )}
+
+                  {/* Stored KYC Documents (Aadhaar, PAN, Bank Copy), Offer Letter & Warning Letters */}
+                  <EmployeeDocumentsAndLettersPanel
+                    mode="admin"
+                    userId={emp?.id}
+                    employeeName={emp?.name || selectedEmpDetail.empName}
+                    employeeEmail={emp?.email}
+                    employeeCode={empCode}
+                  />
 
                   {/* Guarded Danger Zone for Offboarding */}
                   {emp && !emp.isExEmployee && emp.id !== currentUser?.id && (

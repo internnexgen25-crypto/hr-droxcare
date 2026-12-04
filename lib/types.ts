@@ -1,3 +1,5 @@
+export type EmploymentType = "employee" | "intern";
+
 export interface User {
   id: string;
   name: string;
@@ -5,6 +7,8 @@ export interface User {
   phone?: string;
   password: string;
   role: "admin" | "employee";
+  employmentType?: EmploymentType;
+  stipend?: number;
   totalLeaves: number;
   leavesTaken: number;
   absentDays: number;
@@ -191,4 +195,162 @@ export interface ResignationRequest {
   autoMovedToExEmployee?: boolean;
   autoMovedAt?: string;
   history?: ResignationHistoryEntry[];
+}
+
+export type EmployeeDocumentType = "aadhaar" | "pan" | "bankCopy" | "other";
+
+export interface EmployeeDocumentRecord {
+  id?: string;
+  userId: string;
+  employeeName: string;
+  employeeCode?: string;
+  docType: EmployeeDocumentType;
+  title: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  dataUrl?: string;
+  uploadedBy: string;
+  uploadedAt: string;
+}
+
+export interface DigitalSignatureConfig {
+  id?: string;
+  signatureId: string;
+  signatoryName: string;
+  signatoryTitle: string;
+  signatureDataUrl: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export type OfferLetterStatus = "pending_signature" | "signed" | "approved" | "revoked";
+
+export interface OfferLetterRecord {
+  id?: string;
+  userId: string;
+  employeeName: string;
+  employeeEmail: string;
+  employeeCode?: string;
+  designation?: string;
+  department?: string;
+  dateOfJoining?: string;
+  employmentType?: EmploymentType;
+  stipend?: number;
+  basicSalary: number;
+  hra: number;
+  otherAllowances: number;
+  grossSalary: number;
+  annualCtc: number;
+  status: OfferLetterStatus;
+  verificationCode: string;
+  sealHash: string;
+  signToken: string;
+  adminApprovedBy: string;
+  adminApprovedAt: string;
+  adminSignatoryName?: string;
+  adminSignatoryTitle?: string;
+  adminSignatureUrl?: string;
+  adminSignatureCode?: string;
+  employeeSignatureName?: string;
+  employeeSignatureDataUrl?: string;
+  employeeSignedAt?: string;
+  emailSent?: boolean;
+  emailError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WarningLevel =
+  | "Verbal Warning Record"
+  | "First Written Warning"
+  | "Second Written Warning"
+  | "Final Written Warning"
+  | "Show-Cause Notice";
+
+export interface WarningLetterRecord {
+  id?: string;
+  userId: string;
+  employeeName: string;
+  employeeEmail: string;
+  employeeCode?: string;
+  designation?: string;
+  department?: string;
+  warningLevel: WarningLevel;
+  subject: string;
+  incidentDate: string;
+  reason: string;
+  correctiveAction?: string;
+  deadlineDate?: string;
+  verificationCode: string;
+  sealHash: string;
+  adminSignatoryName?: string;
+  adminSignatoryTitle?: string;
+  adminSignatureUrl?: string;
+  adminSignatureCode?: string;
+  issuedBy: string;
+  issuedAt: string;
+  acknowledgedByEmployee?: boolean;
+  acknowledgedAt?: string;
+  emailSent?: boolean;
+  emailError?: string;
+}
+
+export type BiometricPunchSource =
+  | "etimetracklite-parallel"
+  | "etimetracklite-agent"
+  | "essl-webhook"
+  | "manual-test";
+
+export interface BiometricPunchRecord {
+  id?: string;
+  dedupKey: string;
+  employeeCode: string;
+  employeeName: string;
+  userId?: string;
+  punchDate: string; // YYYY-MM-DD (IST)
+  punchTime: string; // HH:mm:ss (IST)
+  punchTimestamp: string; // YYYY-MM-DD HH:mm:ss
+  verificationMode: string; // "Face" | "Fingerprint" | "Card" | ...
+  direction: string; // "in" | "out" | "auto"
+  deviceId?: string;
+  deviceName?: string;
+  rawLogId?: string;
+  source: BiometricPunchSource;
+  scanOrder?: number; // 1 for 1st face scan of day, 2, 3...
+  isFirstInForDay?: boolean;
+  countedForAttendance?: boolean;
+  receivedAt: string;
+}
+
+export interface BiometricDailySummaryRow {
+  employeeCode: string;
+  employeeName: string;
+  userId?: string;
+  punchDate: string;
+  monthLabel: string;
+  firstInTime: string; // HH:mm:ss
+  lastScanTime: string; // HH:mm:ss
+  totalScans: number;
+  allScanTimes: string[];
+  verificationMode: string;
+  deviceId?: string;
+  attendanceStatus: "present" | "holiday" | "leave" | "wfh";
+}
+
+export interface BiometricSyncConfig {
+  enabled: boolean;
+  syncSecret: string;
+  parallelDbType: "mssql" | "mysql";
+  serverName: string;
+  databaseName: string;
+  tableName: string;
+  sqlUsername: string;
+  pollIntervalSeconds: number;
+  firstInOnly: boolean;
+  lastSyncAt?: string;
+  lastPunchAt?: string;
+  totalPunchesSynced?: number;
+  knownDevices?: string[];
+  updatedAt?: string;
 }

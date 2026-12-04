@@ -7,6 +7,8 @@ import { hashPassword } from "@/lib/password";
 import { syncScheduledResignations } from "@/lib/resignationService";
 import { sendSalaryAdjustmentEmail } from "@/lib/emailService";
 import { recordAuditLog } from "@/lib/auditLogger";
+import { createAndSendOfferLetterForUser } from "@/lib/offerLetterService";
+import { collectAllEmployeeCodes, generateNextEmployeeCode } from "@/lib/employeeCode";
 import {
   isDirectPayslipEmployee,
   resolveSalaryConfig,
@@ -48,6 +50,8 @@ export async function POST(req: NextRequest) {
       email,
       password,
       role = "employee",
+      employmentType = "employee",
+      stipend,
       designation,
       department,
       dateOfJoining,
@@ -64,8 +68,10 @@ export async function POST(req: NextRequest) {
 
     const normalizedName = String(name ?? "").trim();
     const normalizedEmail = String(email ?? "").trim().toLowerCase();
-    const normalizedCode = String(employeeCode ?? "").trim();
+    const rawCode = String(employeeCode ?? "").trim();
     const normalizedPassword = String(password ?? "").trim();
+    const resolvedRole = role === "admin" ? "admin" : "employee";
+    const resolvedEmploymentType = employmentType === "intern" ? "intern" : "employee";
 
     if (!normalizedName) {
       return NextResponse.json({ error: "Employee Name is required." }, { status: 400 });
@@ -94,12 +100,26 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Check employee code uniqueness among active users if provided
-    if (normalizedCode) {
+    let normalizedCode = rawCode;
+    if (!normalizedCode || normalizedCode.toUpperCase() === "AUTO") {
+      const monthlyAtt = await getCollection<{ records?: Array<{ employeeCode?: string }> }>(
+        "monthlyAttendance"
+      ).catch(() => []);
+      const existingCodes = collectAllEmployeeCodes({
+        users: allUsers,
+        monthlyAttendance: monthlyAtt,
+      });
+      normalizedCode = generateNextEmployeeCode({
+        existingCodes,
+        employmentType: resolvedEmploymentType,
+        role: resolvedRole,
+      });
+    } else {
       const codeExists = allUsers.some(
         (u) =>
           !u.isExEmployee &&
-          String((u as any).employeeCode ?? (u as any).empCode ?? "").trim() === normalizedCode
+          String((u as any).employeeCode ?? (u as any).empCode ?? "").trim().toLowerCase() ===
+            normalizedCode.toLowerCase()
       );
       if (codeExists) {
         return NextResponse.json(
@@ -128,7 +148,16 @@ export async function POST(req: NextRequest) {
     const isDirect = isDirectPayslipEmployee(normalizedName);
     let totalSalary = Math.max(0, Math.round(Number(salary) || (basicNum + hraNum + otherNum)));
 
-    if (totalSalary > 0 && basicNum === 0 && hraNum === 0 && otherNum === 0) {
+    if (resolvedEmploymentType === "intern") {
+      const stipendVal = Math.max(
+        0,
+        Math.round(Number(stipend ?? salary ?? basicSalary ?? basic ?? 0) || 0)
+      );
+      basicNum = stipendVal;
+      hraNum = 0;
+      otherNum = 0;
+      totalSalary = stipendVal;
+    } else if (totalSalary > 0 && basicNum === 0 && hraNum === 0 && otherNum === 0) {
       const split = splitTotalSalaryPackage(totalSalary, isDirect);
       basicNum = split.basic;
       hraNum = split.hra;
@@ -157,7 +186,9 @@ export async function POST(req: NextRequest) {
       empCode: normalizedCode,
       email: normalizedEmail,
       password: hashPassword(normalizedPassword),
-      role: role === "admin" ? "admin" : "employee",
+      role: resolvedRole,
+      employmentType: resolvedEmploymentType,
+      ...(resolvedEmploymentType === "intern" ? { stipend: totalSalary } : {}),
       dateOfJoining: dojStr,
       doj: dojStr,
       designation: desigStr,
@@ -186,9 +217,32 @@ export async function POST(req: NextRequest) {
       console.warn("Could not sync employee with monthly attendance and payslips:", attErr);
     }
 
+    // 2. Automatically issue & email Official Offer Letter (with Approve & Sign link + Admin digital signature)
+    let offerResult: {
+      offer?: unknown;
+      emailSent: boolean;
+      emailError?: string;
+    } | null = null;
+    if (body.sendOfferLetter !== false && createdUser.role === "employee") {
+      try {
+        offerResult = await createAndSendOfferLetterForUser({
+          user: createdUser,
+          adminUser: auth.user,
+        });
+      } catch (offerErr) {
+        console.warn("Could not automatically issue offer letter:", offerErr);
+      }
+    }
+
     const { password: _p, ...safeUser } = createdUser;
     return NextResponse.json(
-      { message: "Employee added successfully.", user: safeUser },
+      {
+        message: "Employee added successfully.",
+        user: safeUser,
+        offerLetter: offerResult?.offer ?? null,
+        offerEmailSent: offerResult?.emailSent ?? false,
+        offerEmailError: offerResult?.emailError ?? null,
+      },
       { status: 201 }
     );
   } catch (error) {
@@ -208,6 +262,8 @@ export async function PATCH(req: NextRequest) {
       totalLeaves,
       deductions,
       role,
+      employmentType,
+      stipend,
       designation,
       department,
       bankAccount,
@@ -257,8 +313,29 @@ export async function PATCH(req: NextRequest) {
     const hasOtherInput = otherAllowances !== undefined || other !== undefined;
     const hasSalaryInput = salary !== undefined;
     const isDirect = isDirectPayslipEmployee(existingUser.name ?? "");
+    const targetEmpType =
+      employmentType === "intern" || employmentType === "employee"
+        ? employmentType
+        : existingUser.employmentType || "employee";
+    const isInternUser = targetEmpType === "intern";
 
-    if (hasBasicInput || hasHraInput || hasOtherInput) {
+    if (employmentType === "intern" || employmentType === "employee") {
+      updates.employmentType = targetEmpType;
+    }
+
+    if (isInternUser && (stipend !== undefined || hasSalaryInput || hasBasicInput)) {
+      const nextStipend = Math.max(
+        0,
+        Math.round(Number(stipend ?? salary ?? basicSalary ?? basic ?? 0) || 0)
+      );
+      updates.stipend = nextStipend;
+      updates.basicSalary = nextStipend;
+      updates.basic = nextStipend;
+      updates.hra = 0;
+      updates.otherAllowances = 0;
+      updates.other = 0;
+      updates.salary = nextStipend;
+    } else if (hasBasicInput || hasHraInput || hasOtherInput) {
       const currentCfg = resolveSalaryConfig(existingUser);
       const nextBasic = hasBasicInput
         ? Math.max(0, Math.round(Number(basicSalary ?? basic) || 0))

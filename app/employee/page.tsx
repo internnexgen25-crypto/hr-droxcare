@@ -17,13 +17,14 @@ import DroxcareLoader from "@/app/components/DroxcareLoader";
 import TriangularAmbientBg from "@/app/components/TriangularAmbientBg";
 import { InstallAppButton } from "@/app/components/PwaInstallControl";
 import { ChangePasswordCard } from "@/app/components/ChangePasswordCard";
+import { EmployeeDocumentsAndLettersPanel } from "@/app/components/EmployeeDocumentsAndLettersPanel";
 import { AttendanceDayEntry, MonthlyAttendanceData } from "@/types/attendance";
 import { calculateEmployeeLeaveStats } from "@/lib/leaveCalculation";
 import { mergeNormalizedAttendanceRecords, safeLeavesCount } from "@/lib/attendanceCount";
 import { createEmployeeReportPdfBytes } from "@/lib/employeeReportPdf";
 import { formatResignationDateDisplay } from "@/lib/resignationUtils";
 
-type Tab = "dashboard" | "payslip" | "leave" | "wfh" | "resignation" | "policies" | "profile";
+type Tab = "dashboard" | "payslip" | "leave" | "wfh" | "documents" | "resignation" | "policies" | "profile";
 
 // ─── Month range helpers ──────────────────────────────────────────────────────
 type EmpAttRec = {
@@ -1302,6 +1303,7 @@ export default function EmployeePage() {
     { id: "payslip", label: "My Payslips", icon: "M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" },
     { id: "leave", label: "Leave Requests", badge: pendingMyLeaves.length, icon: "M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" },
     { id: "wfh", label: "Work From Home", badge: pendingMyWfh.length, icon: "M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" },
+    { id: "documents", label: "Documents & Letters", icon: "M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" },
     { id: "resignation", label: "Resignation", badge: activeResignation ? 1 : 0, icon: "M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" },
     { id: "policies", label: "Holidays & Policies", icon: "M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" },
     { id: "profile", label: "Profile Settings", icon: "M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" },
@@ -1654,10 +1656,14 @@ export default function EmployeePage() {
                   </div>
                   <div className="hidden sm:flex items-center justify-center shrink-0 animate-float">
                     <div className="w-36 h-36 rounded-3xl bg-[#121214]/75 backdrop-blur-md border border-[#FFAC80]/35 p-4 flex flex-col justify-between shadow-inner">
-                      <span className="text-[11px] font-semibold text-[#FFAC80] uppercase">Monthly Gross</span>
+                      <span className="text-[11px] font-semibold text-[#FFAC80] uppercase">
+                        {currentUser.employmentType === "intern" ? "Monthly Stipend" : "Monthly Gross"}
+                      </span>
                       <div>
                         <div className="text-2xl font-black text-white">₹{totalMonthlySalary.toLocaleString("en-IN")}</div>
-                        <div className="text-[11px] text-slate-300 mt-0.5">Master Package</div>
+                        <div className="text-[11px] text-slate-300 mt-0.5">
+                          {currentUser.employmentType === "intern" ? "Internship Stipend" : "Master Package"}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1667,15 +1673,23 @@ export default function EmployeePage() {
               {/* Salary & Attendance KPIs */}
               <div className="hris-card p-5 sm:p-6 animate-enter stagger-1">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-5">
-                  <h3 className="text-base sm:text-lg font-bold text-slate-800">Salary &amp; Attendance Summary</h3>
+                  <h3 className="text-base sm:text-lg font-bold text-slate-800">
+                    {currentUser.employmentType === "intern" ? "Stipend & Attendance Summary" : "Salary & Attendance Summary"}
+                  </h3>
                   <span className="text-xs font-semibold text-[#FF5800] bg-[#FFF4EE] px-3 py-1 rounded-full">{currentMonthLabel}</span>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-                  <StatCard label="Basic Salary" value={`₹${basicSalary.toLocaleString("en-IN")}`} color="indigo" />
-                  <StatCard label="HRA" value={`₹${hraAmount.toLocaleString("en-IN")}`} color="blue" />
-                  <StatCard label="Allowances" value={`₹${allowanceAmount.toLocaleString("en-IN")}`} color="orange" />
-                  <StatCard label="Monthly Gross" value={`₹${totalMonthlySalary.toLocaleString("en-IN")}`} color="indigo" />
+                  {currentUser.employmentType === "intern" ? (
+                    <StatCard label="Monthly Stipend" value={`₹${totalMonthlySalary.toLocaleString("en-IN")}`} color="indigo" />
+                  ) : (
+                    <>
+                      <StatCard label="Basic Salary" value={`₹${basicSalary.toLocaleString("en-IN")}`} color="indigo" />
+                      <StatCard label="HRA" value={`₹${hraAmount.toLocaleString("en-IN")}`} color="blue" />
+                      <StatCard label="Allowances" value={`₹${allowanceAmount.toLocaleString("en-IN")}`} color="orange" />
+                      <StatCard label="Monthly Gross" value={`₹${totalMonthlySalary.toLocaleString("en-IN")}`} color="indigo" />
+                    </>
+                  )}
                   <StatCard
                     label="Leaves Left"
                     value={String(leavesRemaining < 0 ? 0 : leavesRemaining)}
@@ -3442,6 +3456,38 @@ export default function EmployeePage() {
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* ── Documents, Offer Letter & Warning Letters Tab ───────────────── */}
+        {activeTab === "documents" && currentUser && (
+          <div className="max-w-5xl mx-auto space-y-6 animate-enter">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl sm:text-2xl font-bold text-[#121214]">
+                  Documents, Offer Letter &amp; Notices
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                  View &amp; download your KYC documents (Aadhaar, PAN, Bank Copy), approve &amp; sign your Offer Letter, or acknowledge HR notices.
+                </p>
+              </div>
+              <a
+                href="/verify"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="shrink-0 px-3.5 py-2 rounded-xl bg-[#121214] hover:bg-[#FF5800] text-white text-xs font-bold transition-colors"
+              >
+                Verify Digital Signature Seal ↗
+              </a>
+            </div>
+
+            <EmployeeDocumentsAndLettersPanel
+              mode="employee"
+              userId={currentUser.id}
+              employeeName={currentUser.name}
+              employeeEmail={currentUser.email}
+              employeeCode={currentUser.employeeCode || currentUser.empCode}
+            />
           </div>
         )}
 

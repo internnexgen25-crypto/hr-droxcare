@@ -77,6 +77,8 @@ export type PayslipRecord = {
   netSalary: number;
   warnings: string[];
   isDirect?: boolean;
+  isIntern?: boolean;
+  employmentType?: "employee" | "intern";
   master?: {
     basic: number;
     hra: number;
@@ -173,12 +175,13 @@ export function calculatePayslip(
   const absentDays = cappedAbsent;
   const leaveDays = cappedLeaves;
 
-  const isDirect = DIRECT_PAYSLIP_EMPLOYEES.some(name => fuzzyMatch(name, input.employeeName));
+  const isIntern = input.masterSalary.employmentType === "intern";
+  const isDirect = !isIntern && DIRECT_PAYSLIP_EMPLOYEES.some(name => fuzzyMatch(name, input.employeeName));
 
   // ─── MASTER VALUES ──────────────────────────────────────────────────────────
   const basicM = Math.max(0, Number(input.masterSalary.basic ?? 0));
-  const hraM = Math.max(0, Number(input.masterSalary.hra ?? 0));
-  const otherM = Math.max(0, Number(input.masterSalary.other ?? 0));
+  const hraM = isIntern ? 0 : Math.max(0, Number(input.masterSalary.hra ?? 0));
+  const otherM = isIntern ? 0 : Math.max(0, Number(input.masterSalary.other ?? 0));
 
   // ─── ACTUAL CALCULATION (Excel Formula: ROUND(Master * WorkDays / MonthDays, 0)) ───
   let workRatio = 0;
@@ -194,18 +197,18 @@ export function calculatePayslip(
 
   const o = input.overrides;
   const basicA = o ? Math.round(Number(o.basic ?? 0)) : (isDirect ? basicM : Math.round(basicM * workRatio));
-  const hraA = o ? Math.round(Number(o.hra ?? 0)) : (isDirect ? 0 : Math.round(hraM * workRatio));
-  const otherA = o ? Math.round(Number(o.other ?? 0)) : (isDirect ? 0 : Math.round(otherM * workRatio));
+  const hraA = o ? Math.round(Number(o.hra ?? 0)) : (isDirect || isIntern ? 0 : Math.round(hraM * workRatio));
+  const otherA = o ? Math.round(Number(o.other ?? 0)) : (isDirect || isIntern ? 0 : Math.round(otherM * workRatio));
 
   const earnedSalary = basicA;
-  const grossSalary = isDirect ? basicA : (basicA + hraA + otherA);
+  const grossSalary = isDirect || isIntern ? basicA : (basicA + hraA + otherA);
 
-  // ─── DEDUCTIONS (Excel Pattern: PT is 300 in Feb, 200 otherwise for active salaried employees with earned pay) ───
+  // ─── DEDUCTIONS (Excel Pattern: PT is 300 in Feb, 200 otherwise for active salaried employees with earned pay; PT=0 for interns) ───
   // Note: Absent days (LOP) are already deducted via `workRatio` proration of Actual Earnings above,
   // so `absentDeduction` is 0 unless explicitly set via manual payslip overrides.
   const isFeb = input.monthLabel.toLowerCase().includes("feb");
   let pt = 0;
-  if (!isDirect && basicM >= 7500 && grossSalary > 0) {
+  if (!isDirect && !isIntern && basicM >= 7500 && grossSalary > 0) {
     pt = isFeb ? 300 : 200;
   }
 
@@ -264,11 +267,13 @@ export function calculatePayslip(
     status: warnings.length > 0 ? "missing_employee" : "generated",
     warnings,
     isDirect,
+    isIntern,
+    employmentType: isIntern ? "intern" : "employee",
     master: {
       basic: basicM,
-      hra: isDirect ? 0 : hraM,
-      other: isDirect ? 0 : otherM,
-      total: isDirect ? basicM : (basicM + hraM + otherM),
+      hra: isDirect || isIntern ? 0 : hraM,
+      other: isDirect || isIntern ? 0 : otherM,
+      total: isDirect || isIntern ? basicM : (basicM + hraM + otherM),
     },
   };
 }

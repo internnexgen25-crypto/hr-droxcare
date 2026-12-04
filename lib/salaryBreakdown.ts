@@ -4,6 +4,8 @@
  * Single source of truth for master salary components across UI and payroll APIs.
  */
 
+import type { EmploymentType } from "@/lib/types";
+
 export type PayrollUser = {
   id: string;
   name: string;
@@ -13,6 +15,8 @@ export type PayrollUser = {
   dateOfJoining?: string;
   bankAccount?: string;
   ifscCode?: string;
+  employmentType?: EmploymentType;
+  stipend?: number;
   basicSalary?: number;
   basic?: number;
   hra?: number;
@@ -34,6 +38,7 @@ export type MasterSalaryConfig = {
   department?: string;
   bankAccount?: string;
   ifscCode?: string;
+  employmentType?: EmploymentType;
 };
 
 export const DIRECT_PAYSLIP_EMPLOYEES = [
@@ -144,6 +149,7 @@ export function resolveSalaryConfig(
   fallbackCode?: string
 ): MasterSalaryConfig {
   const displayName = user?.name || fallbackName || "";
+  const isIntern = user?.employmentType === "intern";
   const isDirect = isDirectPayslipEmployee(displayName);
   const nameKey = user?.name ? normalizeSalaryName(user.name) : fallbackName ? normalizeSalaryName(fallbackName) : "";
   const idKey = user?.id ? normalizeSalaryName(String(user.id)) : "";
@@ -156,6 +162,26 @@ export function resolveSalaryConfig(
         : "";
 
   let baseConfig: MasterSalaryConfig | null = null;
+
+  // 0. Intern accounts pay a flat monthly stipend (no Basic/HRA/Other split)
+  if (isIntern) {
+    const stipendVal = Math.max(
+      0,
+      Math.round(Number(user?.stipend ?? user?.salary ?? user?.basicSalary ?? user?.basic ?? 0) || 0)
+    );
+    return {
+      basic: stipendVal,
+      hra: 0,
+      other: 0,
+      employmentType: "intern",
+      deductions: user?.deductions,
+      doj: user?.dateOfJoining || user?.doj,
+      designation: user?.designation || "Intern",
+      department: user?.department || "Nexgen",
+      bankAccount: user?.bankAccount || "—",
+      ifscCode: user?.ifscCode || "—",
+    };
+  }
 
   // 1. If user in DB has explicit basic/basicSalary (> 0), use DB components
   const userBasic = user?.basic ?? user?.basicSalary;

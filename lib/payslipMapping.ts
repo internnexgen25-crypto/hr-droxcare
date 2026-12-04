@@ -96,6 +96,7 @@ export function mapPayslipRecordToPdfInput(record: PayslipRecord): PayslipInput 
     totalDeduction,
     netTotal,
     isDirect: record.isDirect,
+    isIntern: Boolean(record.isIntern || record.employmentType === "intern"),
     deductionReasons: record.deductionsList?.map(d => d.reason),
   };
 }

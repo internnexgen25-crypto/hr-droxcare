@@ -644,6 +644,292 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected branded reimbursement email payload"
   );
   console.log("[PASS] salary increment/deduction/reimbursement email payload tests");
+
+  // 22. Digital signature seal, Offer Letter & Warning Letter PDF generation tests
+  const ds = loadTsModule("lib/digitalSignature.ts");
+  const sigCode = ds.generateVerificationCode("SIG", "Akshay Parakh");
+  const ofrCode = ds.generateVerificationCode("OFR", "emp@droxcare.com");
+  const wrnCode = ds.generateVerificationCode("WRN", "emp@droxcare.com");
+  assert(
+    sigCode.startsWith("DXC-SIG-") &&
+      ofrCode.startsWith("DXC-OFR-") &&
+      wrnCode.startsWith("DXC-WRN-") &&
+      ds.normalizeVerificationCode(" dxc-ofr-123 ") === "DXC-OFR-123",
+    "Expected properly prefixed digital verification codes"
+  );
+  const sealA = ds.computeDocumentSealHash({ type: "OFFER", code: ofrCode, gross: 50000 });
+  const sealB = ds.computeDocumentSealHash({ gross: 50000, code: ofrCode, type: "OFFER" });
+  const sealTampered = ds.computeDocumentSealHash({ gross: 99000, code: ofrCode, type: "OFFER" });
+  assert(sealA === sealB && sealA !== sealTampered, "Expected key-order invariant & tamper-evident seal hash");
+
+  // Minimal 1x1 PNG data URL for signature embedding check
+  const tinyPngDataUrl =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  assert(
+    ds.isValidSignatureDataUrl(tinyPngDataUrl) === true &&
+      ds.isValidSignatureDataUrl("not-an-image") === false,
+    "Expected digital signature dataUrl validation"
+  );
+
+  const hlPdf = loadTsModule("lib/hrLettersPdf.ts");
+  const offerBytes = await hlPdf.createOfferLetterPdfBytes(
+    {
+      userId: "u-offer-1",
+      employeeName: "Aarav Patel",
+      employeeEmail: "aarav@example.com",
+      employeeCode: "201",
+      designation: "Software Engineer",
+      department: "Nexgen",
+      dateOfJoining: "2026-12-10",
+      basicSalary: 25000,
+      hra: 20000,
+      otherAllowances: 5000,
+      grossSalary: 50000,
+      annualCtc: 600000,
+      status: "signed",
+      verificationCode: ofrCode,
+      sealHash: sealA,
+      signToken: "tok123",
+      adminApprovedBy: "Akshay Admin",
+      adminApprovedAt: "2026-12-04T10:00:00Z",
+      adminSignatoryName: "Akshay Parakh",
+      adminSignatoryTitle: "Managing Director",
+      adminSignatureUrl: tinyPngDataUrl,
+      adminSignatureCode: sigCode,
+      employeeSignatureName: "Aarav Patel",
+      employeeSignatureDataUrl: tinyPngDataUrl,
+      employeeSignedAt: "2026-12-04T11:00:00Z",
+      createdAt: "2026-12-04T10:00:00Z",
+      updatedAt: "2026-12-04T11:00:00Z",
+    },
+    null
+  );
+  assert(
+    Buffer.from(offerBytes.slice(0, 5)).toString("ascii") === "%PDF-" &&
+      (await PDFDocument.load(offerBytes)).getPageCount() === 1,
+    "Expected valid 1-page signed Offer Letter PDF"
+  );
+
+  const warnBytes = await hlPdf.createWarningLetterPdfBytes(
+    {
+      userId: "u-warn-1",
+      employeeName: "Aarav Patel",
+      employeeEmail: "aarav@example.com",
+      employeeCode: "201",
+      designation: "Software Engineer",
+      department: "Nexgen",
+      warningLevel: "First Written Warning",
+      subject: "Attendance Punctuality Notice",
+      incidentDate: "2026-12-02",
+      reason: "Repeated late check-ins without prior manager approval.",
+      correctiveAction: "Ensure timely attendance logging before 10:15 AM.",
+      deadlineDate: "2026-12-15",
+      verificationCode: wrnCode,
+      sealHash: sealA,
+      adminSignatoryName: "Akshay Parakh",
+      adminSignatoryTitle: "Managing Director",
+      adminSignatureUrl: tinyPngDataUrl,
+      adminSignatureCode: sigCode,
+      issuedBy: "Akshay Admin",
+      issuedAt: "2026-12-04T10:30:00Z",
+      acknowledgedByEmployee: true,
+      acknowledgedAt: "2026-12-04T11:00:00Z",
+    },
+    null
+  );
+  assert(
+    Buffer.from(warnBytes.slice(0, 5)).toString("ascii") === "%PDF-" &&
+      (await PDFDocument.load(warnBytes)).getPageCount() === 1,
+    "Expected valid 1-page signed Warning Letter PDF"
+  );
+  assert(
+    fs.existsSync(path.join(process.cwd(), "public", "droxcare-watermark.png")) &&
+      ds.formatDigitalTimestampIst("2026-12-04T06:00:00Z").includes("IST") &&
+      fs.readFileSync(path.join(process.cwd(), "lib", "hrLettersPdf.ts"), "utf8").includes("Nexgen Consumer Electronics Pvt. Ltd.") &&
+      fs.readFileSync(path.join(process.cwd(), "app", "api", "documents", "route.ts"), "utf8").includes("MAX_DOCUMENTS_PER_EMPLOYEE = 5"),
+    "Expected official Droxcare letterhead assets, Nexgen footer entity, IST timestamp, and 5-document KYC limit"
+  );
+  console.log("[PASS] digital signature seal, Offer Letter & Warning Letter PDF tests");
+
+  // 23. Automatic employee code generation & Intern Stipend payroll/offer tests
+  const empCodeMod = loadTsModule("lib/employeeCode.ts");
+  const existingCodes = empCodeMod.collectAllEmployeeCodes({
+    users: [
+      { employeeCode: "1" },
+      { employeeCode: "31" },
+      { employeeCode: "INT-01" },
+      { employeeCode: "ADM-01" },
+    ],
+    monthlyAttendance: [{ records: [{ employeeCode: "26" }, { employeeCode: "30" }] }],
+  });
+  assert.strictEqual(
+    empCodeMod.generateNextEmployeeCode({ existingCodes, employmentType: "employee", role: "employee" }),
+    "32",
+    "Expected next full-time employee code after 31 to be 32"
+  );
+  assert.strictEqual(
+    empCodeMod.generateNextEmployeeCode({ existingCodes, employmentType: "intern", role: "employee" }),
+    "INT-02",
+    "Expected next intern code after INT-01 to be INT-02"
+  );
+  assert.strictEqual(
+    empCodeMod.generateNextEmployeeCode({ existingCodes, employmentType: "employee", role: "admin" }),
+    "ADM-02",
+    "Expected next admin code after ADM-01 to be ADM-02"
+  );
+  assert.strictEqual(
+    empCodeMod.generateNextEmployeeCode({ existingCodes: new Set(), employmentType: "intern", role: "employee" }),
+    "INT-01",
+    "Expected first intern code to start at INT-01"
+  );
+
+  const internCfg = sb.resolveSalaryConfig(
+    {
+      id: "u-int-1",
+      name: "Intern Tester",
+      employmentType: "intern",
+      stipend: 15000,
+      salary: 15000,
+    },
+    "Intern Tester",
+    "INT-02"
+  );
+  assert(
+    internCfg.employmentType === "intern" &&
+      internCfg.basic === 15000 &&
+      internCfg.hra === 0 &&
+      internCfg.other === 0,
+    "Expected Intern resolveSalaryConfig to map flat stipend with 0 HRA and 0 other"
+  );
+
+  const internPayslip = payroll.calculatePayslip({
+    monthLabel: "Nov 2026",
+    employeeId: "u-int-1",
+    employeeCode: "INT-02",
+    employeeName: "Intern Tester",
+    masterSalary: internCfg,
+    attendance: {
+      totalWorkingDays: 30,
+      presentDays: 30,
+      absentDays: 0,
+      leaveDays: 0,
+    },
+  });
+  assert(
+    internPayslip.isIntern === true &&
+      internPayslip.employmentType === "intern" &&
+      internPayslip.earnings.grossSalary === 15000 &&
+      internPayslip.earnings.hra === 0 &&
+      internPayslip.earnings.otherAllowances === 0 &&
+      internPayslip.deductions.tax === 0 &&
+      internPayslip.netSalary === 15000,
+    "Expected Intern full-month stipend payslip to have zero HRA/Other and zero PT deduction"
+  );
+
+  const internMapped = loadTsModule("lib/payslipMapping.ts").mapPayslipRecordToPdfInput(internPayslip);
+  assert(
+    internMapped.isIntern === true && internMapped.basicA === 15000 && internMapped.hraA === 0 && internMapped.pt === 0,
+    "Expected payslip PDF mapping to propagate isIntern=true"
+  );
+
+  const internOfferBytes = await hlPdf.createOfferLetterPdfBytes(
+    {
+      userId: "u-int-1",
+      employeeName: "Intern Tester",
+      employeeEmail: "intern@example.com",
+      employeeCode: "INT-02",
+      employmentType: "intern",
+      stipend: 15000,
+      designation: "Software Intern",
+      department: "Nexgen",
+      dateOfJoining: "2026-12-10",
+      basicSalary: 15000,
+      hra: 0,
+      otherAllowances: 0,
+      grossSalary: 15000,
+      annualCtc: 180000,
+      status: "issued",
+      verificationCode: ofrCode,
+      sealHash: sealA,
+      signToken: "tok-int-1",
+      createdAt: "2026-12-04T10:00:00Z",
+      updatedAt: "2026-12-04T10:00:00Z",
+    },
+    null
+  );
+  assert(
+    Buffer.from(internOfferBytes.slice(0, 5)).toString("ascii") === "%PDF-" &&
+      (await PDFDocument.load(internOfferBytes)).getPageCount() === 1,
+    "Expected valid 1-page Intern Offer Letter PDF"
+  );
+  console.log("[PASS] automatic employee code & intern stipend payroll/offer tests");
+
+  // 24. eSSL eTimeTrackLite Parallel Export normalization & 1st-Face-Only Attendance tests
+  const bio = loadTsModule("lib/biometricPunch.ts");
+  const tsIsoUtc = bio.parseBiometricTimestampIst("2026-12-04T04:02:15Z");
+  const tsIndian = bio.parseBiometricTimestampIst("04-12-2026 01:45:10 PM");
+  assert(
+    tsIsoUtc.punchDate === "2026-12-04" &&
+      tsIsoUtc.punchTime === "09:32:15" &&
+      tsIndian.punchDate === "2026-12-04" &&
+      tsIndian.punchTime === "13:45:10",
+    "Expected IST timestamp parsing for both UTC ISO and Indian DMY AM/PM formats"
+  );
+
+  // Feed 3 face scans for Employee 32 on 2026-12-04 (deliberately out of chronological order)
+  const parsedPunches = bio.normalizeIncomingPunches({
+    punches: [
+      { EmployeeCode: "0032", EmployeeName: "RAHUL", LogDate: "2026-12-04 18:40:05", VerificationMode: "15", DeviceId: "ESSL-01" },
+      { EmployeeCode: "32", EmployeeName: "RAHUL", LogDate: "2026-12-04 09:32:10", VerificationMode: "15", DeviceId: "ESSL-01" },
+      { EmployeeCode: "32", EmployeeName: "RAHUL", LogDate: "2026-12-04 13:15:22", VerificationMode: "Face", DeviceId: "ESSL-01" },
+    ],
+  });
+  assert.strictEqual(parsedPunches.length, 3, "Expected all 3 face scans to normalize");
+  assert.strictEqual(parsedPunches[0].verificationMode, "Face", "Expected eSSL code 15 to map to Face");
+
+  const annotatedScans = bio.annotateDayPunchesFirstFaceOnly(parsedPunches);
+  const firstScan = annotatedScans.find((p) => p.punchTime === "09:32:10");
+  const laterScan = annotatedScans.find((p) => p.punchTime === "18:40:05");
+  assert(
+    firstScan.scanOrder === 1 &&
+      firstScan.isFirstInForDay === true &&
+      firstScan.countedForAttendance === true &&
+      laterScan.scanOrder === 3 &&
+      laterScan.countedForAttendance === false,
+    "Expected ONLY earliest face scan (#1) to be marked countedForAttendance"
+  );
+
+  const daySummaries = bio.buildDailyBiometricSummaries(parsedPunches);
+  assert(
+    daySummaries.length === 1 &&
+      daySummaries[0].firstInTime === "09:32:10" &&
+      daySummaries[0].lastScanTime === "18:40:05" &&
+      daySummaries[0].totalScans === 3,
+    "Expected end-of-day summary showing 1st face in, last scan, and total 3 scans"
+  );
+
+  const monthRes = bio.applyBiometricFirstInToMonthRecords({
+    monthLabel: "Dec 2026",
+    existingRecords: [
+      {
+        employeeCode: "32",
+        employeeName: "RAHUL",
+        present: 0,
+        absent: 0,
+        leaves: 0,
+        balance: 22,
+        daily: [{ date: "2026-12-03", time: "WFH", status: "wfh", isManual: true }],
+      },
+    ],
+    dayPunches: parsedPunches,
+  });
+  assert(
+    monthRes.records[0].present === 2 &&
+      monthRes.records[0].daily.find((d) => d.date === "2026-12-04").time === "09:32" &&
+      monthRes.records[0].daily.find((d) => d.date === "2026-12-03").status === "wfh",
+    "Expected ONLY 1 day marked present at 09:32 from 3 face scans while preserving manual entries"
+  );
+  console.log("[PASS] eSSL eTimeTrackLite parallel export & 1st-face attendance tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

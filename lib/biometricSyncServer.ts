@@ -1,0 +1,634 @@
+import crypto from "crypto";
+import { getCollection, getDoc, updateDoc } from "@/lib/localdb";
+import type {
+  BiometricDailySummaryRow,
+  BiometricPunchRecord,
+  BiometricPunchSource,
+  BiometricSyncConfig,
+  User,
+} from "@/lib/types";
+import type { AttendanceRecord } from "@/types/attendance";
+import {
+  annotateDayPunchesFirstFaceOnly,
+  applyBiometricFirstInToMonthRecords,
+  buildDailyBiometricSummaries,
+  getTodayIstDate,
+  matchPunchToUser,
+  monthLabelFromDate,
+  normalizeBiometricCode,
+} from "@/lib/biometricPunch";
+import { normalizeAttendanceName } from "@/lib/attendanceCount";
+import { savePayslipsForMonth, type PayrollAttendanceRecord, type PayrollUser } from "@/lib/payroll";
+
+export interface BiometricDayDoc {
+  id?: string;
+  date: string;
+  monthLabel: string;
+  punches: BiometricPunchRecord[];
+  updatedAt: string;
+}
+
+const DEFAULT_CONFIG: Omit<BiometricSyncConfig, "syncSecret"> = {
+  enabled: true,
+  parallelDbType: "mssql",
+  serverName: "localhost\\SQLEXPRESS",
+  databaseName: "eTimeTrackParallel",
+  tableName: "ParallelLogs",
+  sqlUsername: "sa",
+  pollIntervalSeconds: 30,
+  firstInOnly: true,
+  totalPunchesSynced: 0,
+  knownDevices: [],
+};
+
+function generateSecret(): string {
+  return `dxc_bio_${crypto.randomBytes(20).toString("hex")}`;
+}
+
+export async function getBiometricConfig(): Promise<BiometricSyncConfig> {
+  const existing = await getDoc<BiometricSyncConfig>("settings", "biometric");
+  const envSecret = process.env.BIOMETRIC_SYNC_SECRET?.trim();
+  if (existing) {
+    return {
+      ...DEFAULT_CONFIG,
+      ...existing,
+      firstInOnly: true, // Always enforce First-Face Attendance rule
+      syncSecret: envSecret || existing.syncSecret || generateSecret(),
+    };
+  }
+
+  const created: BiometricSyncConfig = {
+    ...DEFAULT_CONFIG,
+    syncSecret: envSecret || generateSecret(),
+    updatedAt: new Date().toISOString(),
+  };
+  await updateDoc("settings", "biometric", created);
+  return created;
+}
+
+export async function saveBiometricConfig(
+  patch: Partial<BiometricSyncConfig> & { regenerateSecret?: boolean }
+): Promise<BiometricSyncConfig> {
+  const current = await getBiometricConfig();
+  const nextSecret = patch.regenerateSecret
+    ? generateSecret()
+    : current.syncSecret;
+
+  const updated: BiometricSyncConfig = {
+    ...current,
+    enabled: typeof patch.enabled === "boolean" ? patch.enabled : current.enabled,
+    parallelDbType:
+      patch.parallelDbType === "mysql" || patch.parallelDbType === "mssql"
+        ? patch.parallelDbType
+        : current.parallelDbType,
+    serverName:
+      typeof patch.serverName === "string" && patch.serverName.trim()
+        ? patch.serverName.trim()
+        : current.serverName,
+    databaseName:
+      typeof patch.databaseName === "string" && patch.databaseName.trim()
+        ? patch.databaseName.trim()
+        : current.databaseName,
+    tableName:
+      typeof patch.tableName === "string" && patch.tableName.trim()
+        ? patch.tableName.trim().replace(/[^a-zA-Z0-9_]/g, "")
+        : current.tableName,
+    sqlUsername:
+      typeof patch.sqlUsername === "string" && patch.sqlUsername.trim()
+        ? patch.sqlUsername.trim()
+        : current.sqlUsername,
+    pollIntervalSeconds:
+      typeof patch.pollIntervalSeconds === "number" && patch.pollIntervalSeconds >= 10
+        ? Math.min(3600, Math.round(patch.pollIntervalSeconds))
+        : current.pollIntervalSeconds,
+    firstInOnly: true,
+    syncSecret: nextSecret,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await updateDoc("settings", "biometric", updated);
+  return updated;
+}
+
+export function safeEqualSecrets(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export async function verifyBiometricApiKey(providedKey: string | null | undefined): Promise<boolean> {
+  const key = String(providedKey ?? "").trim();
+  if (!key) return false;
+  const cfg = await getBiometricConfig();
+  if (!cfg.enabled) return false;
+  const envSecret = process.env.BIOMETRIC_SYNC_SECRET?.trim();
+  if (envSecret && safeEqualSecrets(key, envSecret)) return true;
+  return safeEqualSecrets(key, cfg.syncSecret);
+}
+
+/**
+ * Ingests biometric punches from eTimeTrackLite / Webhook / Agent:
+ * - Saves EVERY raw face scan into biometricPunchDays/{YYYY-MM-DD} (deduplicated)
+ * - Annotates scanOrder (1, 2, 3...) & countedForAttendance (true ONLY for 1st face scan)
+ * - Marks ONLY 1st face scan per day as "present" in monthlyAttendance & recalculates payslips
+ */
+export async function ingestBiometricPunches(params: {
+  punches: BiometricPunchRecord[];
+  source?: BiometricPunchSource;
+}): Promise<{
+  inserted: number;
+  duplicatesSkipped: number;
+  totalProcessed: number;
+  affectedDates: string[];
+  affectedMonths: string[];
+  latestPunches: BiometricPunchRecord[];
+}> {
+  const incoming = params.punches;
+  if (incoming.length === 0) {
+    return {
+      inserted: 0,
+      duplicatesSkipped: 0,
+      totalProcessed: 0,
+      affectedDates: [],
+      affectedMonths: [],
+      latestPunches: [],
+    };
+  }
+
+  const [users, policiesDoc] = await Promise.all([
+    getCollection<User>("users"),
+    getDoc<{
+      bankHolidays?: string[];
+      companyHolidays?: string[];
+      hraRate?: number;
+      daRate?: number;
+      allowanceRate?: number;
+      pfRate?: number;
+      taxRate?: number;
+      annualLeaves?: number;
+    }>("policies", "default"),
+  ]);
+
+  const bankHolidays = policiesDoc?.bankHolidays ?? [];
+  const companyHolidays = policiesDoc?.companyHolidays ?? [];
+  const defaultLeaveBalance = Number(policiesDoc?.annualLeaves ?? 22);
+  const payrollConfig: Record<string, number> = {};
+  if (typeof policiesDoc?.hraRate === "number") payrollConfig.hraRate = policiesDoc.hraRate;
+  if (typeof policiesDoc?.daRate === "number") payrollConfig.daRate = policiesDoc.daRate;
+  if (typeof policiesDoc?.allowanceRate === "number") payrollConfig.allowanceRate = policiesDoc.allowanceRate;
+  if (typeof policiesDoc?.pfRate === "number") payrollConfig.pfRate = policiesDoc.pfRate;
+  if (typeof policiesDoc?.taxRate === "number") payrollConfig.taxRate = policiesDoc.taxRate;
+
+  // Group normalized incoming punches by date
+  const byDate = new Map<string, BiometricPunchRecord[]>();
+  for (const rawPunch of incoming) {
+    const matched = matchPunchToUser(rawPunch.employeeCode, rawPunch.employeeName, users);
+    const enriched: BiometricPunchRecord = {
+      ...rawPunch,
+      source: rawPunch.source || params.source || "etimetracklite-parallel",
+      ...(matched ? { userId: matched.id, employeeName: matched.name } : {}),
+      ...(matched?.employeeCode ? { employeeCode: matched.employeeCode } : {}),
+    };
+    const list = byDate.get(enriched.punchDate) ?? [];
+    list.push(enriched);
+    byDate.set(enriched.punchDate, list);
+  }
+
+  let inserted = 0;
+  let duplicatesSkipped = 0;
+  const affectedMonthsSet = new Set<string>();
+  const dayPunchesCache = new Map<string, BiometricPunchRecord[]>();
+  const devicesSeen = new Set<string>();
+  let latestPunchTs = "";
+
+  for (const [dateStr, incomingForDay] of byDate.entries()) {
+    const existingDoc = await getDoc<BiometricDayDoc>("biometricPunchDays", dateStr);
+    const existingPunches = Array.isArray(existingDoc?.punches) ? existingDoc.punches : [];
+    const seenKeys = new Set(existingPunches.map((p) => p.dedupKey));
+
+    const merged = [...existingPunches];
+    for (const p of incomingForDay) {
+      if (p.deviceId) devicesSeen.add(p.deviceId);
+      if (!latestPunchTs || p.punchTimestamp > latestPunchTs) {
+        latestPunchTs = p.punchTimestamp;
+      }
+      if (seenKeys.has(p.dedupKey)) {
+        duplicatesSkipped += 1;
+        continue;
+      }
+      seenKeys.add(p.dedupKey);
+      merged.push(p);
+      inserted += 1;
+    }
+
+    const annotated = annotateDayPunchesFirstFaceOnly(merged);
+    const monthLabel = monthLabelFromDate(dateStr);
+    if (monthLabel) affectedMonthsSet.add(monthLabel);
+
+    await updateDoc("biometricPunchDays", dateStr, {
+      date: dateStr,
+      monthLabel,
+      punches: annotated,
+      updatedAt: new Date().toISOString(),
+    });
+    dayPunchesCache.set(dateStr, annotated);
+  }
+
+  // Apply ONLY 1st-In face scan of each day to monthlyAttendance + payslips
+  for (const monthLabel of affectedMonthsSet) {
+    const docId = monthLabel.replace(/\s+/g, "-");
+    const monthDoc = await getDoc<{
+      monthLabel: string;
+      rawRange?: string;
+      fileName?: string;
+      records?: AttendanceRecord[];
+    }>("monthlyAttendance", docId);
+
+    // Collect all stored biometric punches for dates in this month
+    const allMonthDayDocs = await getCollection<BiometricDayDoc>("biometricPunchDays");
+    const monthPunches: BiometricPunchRecord[] = [];
+    for (const d of allMonthDayDocs) {
+      if (d.monthLabel === monthLabel && Array.isArray(d.punches)) {
+        monthPunches.push(...d.punches);
+      }
+    }
+
+    const baseRecords: AttendanceRecord[] = Array.isArray(monthDoc?.records)
+      ? monthDoc.records
+      : users
+          .filter((u) => u.role !== "admin" && !u.isExEmployee)
+          .map((u) => ({
+            employeeCode: u.employeeCode || "—",
+            employeeName: u.name,
+            present: 0,
+            absent: 0,
+            leaves: 0,
+            balance: u.totalLeaves ?? defaultLeaveBalance,
+            daily: [],
+          }));
+
+    const { records: updatedRecords } = applyBiometricFirstInToMonthRecords({
+      monthLabel,
+      existingRecords: baseRecords,
+      dayPunches: monthPunches,
+      bankHolidays,
+      companyHolidays,
+      defaultLeaveBalance,
+    });
+
+    await updateDoc("monthlyAttendance", docId, {
+      monthLabel,
+      rawRange: monthDoc?.rawRange || `${monthLabel} (eSSL Biometric Auto-Sync)`,
+      fileName: monthDoc?.fileName || "etimetracklite-parallel-sync",
+      records: updatedRecords,
+    });
+
+    await savePayslipsForMonth(
+      monthLabel,
+      updatedRecords as unknown as PayrollAttendanceRecord[],
+      users as unknown as PayrollUser[],
+      payrollConfig
+    );
+  }
+
+  // Update sync telemetry
+  const cfg = await getBiometricConfig();
+  const mergedDevices = Array.from(new Set([...(cfg.knownDevices ?? []), ...devicesSeen])).slice(0, 25);
+  await updateDoc("settings", "biometric", {
+    lastSyncAt: new Date().toISOString(),
+    ...(latestPunchTs ? { lastPunchAt: latestPunchTs } : {}),
+    totalPunchesSynced: (cfg.totalPunchesSynced ?? 0) + inserted,
+    knownDevices: mergedDevices,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const latestPunches: BiometricPunchRecord[] = [];
+  for (const list of dayPunchesCache.values()) {
+    latestPunches.push(...list);
+  }
+  latestPunches.sort((a, b) => b.punchTimestamp.localeCompare(a.punchTimestamp));
+
+  return {
+    inserted,
+    duplicatesSkipped,
+    totalProcessed: incoming.length,
+    affectedDates: Array.from(byDate.keys()).sort(),
+    affectedMonths: Array.from(affectedMonthsSet),
+    latestPunches: latestPunches.slice(0, 50),
+  };
+}
+
+/**
+ * Re-reads biometric punch logs for a target date (default: today IST) or monthLabel
+ * and returns both all raw scans AND the end-of-day First-Face Daily Attendance Summary.
+ */
+export async function queryBiometricLogsAndSummaries(params: {
+  date?: string;
+  monthLabel?: string;
+  search?: string;
+}): Promise<{
+  rawPunches: BiometricPunchRecord[];
+  dailySummary: BiometricDailySummaryRow[];
+  todayDate: string;
+  todayScansCount: number;
+  todayPresentEmployees: number;
+}> {
+  const todayDate = getTodayIstDate();
+  const targetDate = params.date?.trim();
+  const targetMonth = params.monthLabel?.trim();
+  const query = normalizeAttendanceName(params.search ?? "");
+
+  let allPunches: BiometricPunchRecord[] = [];
+
+  if (targetDate) {
+    const doc = await getDoc<BiometricDayDoc>("biometricPunchDays", targetDate);
+    allPunches = Array.isArray(doc?.punches) ? doc.punches : [];
+  } else {
+    const docs = await getCollection<BiometricDayDoc>("biometricPunchDays");
+    for (const d of docs) {
+      if (targetMonth && d.monthLabel !== targetMonth) continue;
+      if (Array.isArray(d.punches)) allPunches.push(...d.punches);
+    }
+  }
+
+  let annotated = annotateDayPunchesFirstFaceOnly(allPunches);
+  let summaries = buildDailyBiometricSummaries(annotated);
+
+  if (query) {
+    annotated = annotated.filter((p) => {
+      const code = normalizeBiometricCode(p.employeeCode).toLowerCase();
+      const name = normalizeAttendanceName(p.employeeName);
+      const dev = String(p.deviceId ?? "").toLowerCase();
+      return name.includes(query) || code.includes(query) || dev.includes(query) || p.punchDate.includes(query);
+    });
+    summaries = summaries.filter((s) => {
+      const code = normalizeBiometricCode(s.employeeCode).toLowerCase();
+      const name = normalizeAttendanceName(s.employeeName);
+      return name.includes(query) || code.includes(query) || s.punchDate.includes(query);
+    });
+  }
+
+  const todayDoc =
+    targetDate === todayDate
+      ? null
+      : await getDoc<BiometricDayDoc>("biometricPunchDays", todayDate);
+  const todayList =
+    targetDate === todayDate
+      ? allPunches
+      : Array.isArray(todayDoc?.punches)
+        ? todayDoc.punches
+        : [];
+  const todaySummaries = buildDailyBiometricSummaries(todayList);
+
+  return {
+    rawPunches: annotated,
+    dailySummary: summaries,
+    todayDate,
+    todayScansCount: todayList.length,
+    todayPresentEmployees: todaySummaries.length,
+  };
+}
+
+export function buildParallelDbSqlScript(
+  dbType: "mssql" | "mysql",
+  cfg: BiometricSyncConfig
+): string {
+  const dbName = cfg.databaseName || "eTimeTrackParallel";
+  const tableName = cfg.tableName || "ParallelLogs";
+
+  if (dbType === "mysql") {
+    return `-- =====================================================================
+-- eSSL eTimeTrackLite Parallel Database Export Setup (MySQL)
+-- Run this script once in MySQL Workbench / CLI, then enter these values
+-- inside eTimeTrackLite -> Utilities / Admin -> Parallel Database Export
+-- =====================================================================
+
+CREATE DATABASE IF NOT EXISTS \`${dbName}\`;
+USE \`${dbName}\`;
+
+CREATE TABLE IF NOT EXISTS \`${tableName}\` (
+  \`DeviceLogId\` BIGINT NOT NULL AUTO_INCREMENT,
+  \`EmployeeCode\` VARCHAR(64) NOT NULL,
+  \`EmployeeName\` VARCHAR(150) NULL,
+  \`LogDate\` DATETIME NOT NULL,
+  \`DeviceId\` VARCHAR(64) NULL,
+  \`DeviceSName\` VARCHAR(100) NULL,
+  \`Direction\` VARCHAR(20) NULL,
+  \`VerificationMode\` VARCHAR(32) NULL,
+  \`C1\` VARCHAR(32) NULL,
+  \`SyncedToPortal\` TINYINT(1) NOT NULL DEFAULT 0,
+  \`CreatedAt\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (\`DeviceLogId\`),
+  INDEX \`idx_logdate\` (\`LogDate\`),
+  INDEX \`idx_emp_date\` (\`EmployeeCode\`, \`LogDate\`)
+);
+`;
+  }
+
+  return `-- =====================================================================
+-- eSSL eTimeTrackLite Parallel Database Export Setup (MS SQL Server)
+-- Run this script once in SQL Server Management Studio (SSMS), then enter
+-- these exact values in eTimeTrackLite -> Parallel Database Export
+-- =====================================================================
+
+IF DB_ID(N'${dbName}') IS NULL
+BEGIN
+  CREATE DATABASE [${dbName}];
+END
+GO
+
+USE [${dbName}];
+GO
+
+IF OBJECT_ID(N'dbo.${tableName}', N'U') IS NULL
+BEGIN
+  CREATE TABLE [dbo].[${tableName}] (
+    [DeviceLogId] BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    [EmployeeCode] NVARCHAR(64) NOT NULL,
+    [EmployeeName] NVARCHAR(150) NULL,
+    [LogDate] DATETIME NOT NULL,
+    [DeviceId] NVARCHAR(64) NULL,
+    [DeviceSName] NVARCHAR(100) NULL,
+    [Direction] NVARCHAR(20) NULL,
+    [VerificationMode] NVARCHAR(32) NULL,
+    [C1] NVARCHAR(32) NULL,
+    [SyncedToPortal] BIT NOT NULL CONSTRAINT DF_${tableName}_Synced DEFAULT(0),
+    [CreatedAt] DATETIME NOT NULL CONSTRAINT DF_${tableName}_Created DEFAULT(GETDATE())
+  );
+
+  CREATE INDEX [IX_${tableName}_LogDate] ON [dbo].[${tableName}] ([LogDate]);
+  CREATE INDEX [IX_${tableName}_EmpCode] ON [dbo].[${tableName}] ([EmployeeCode], [LogDate]);
+END
+GO
+`;
+}
+
+export function buildWindowsSyncAgentPs1(params: {
+  portalBaseUrl: string;
+  cfg: BiometricSyncConfig;
+}): string {
+  const { portalBaseUrl, cfg } = params;
+  const endpoint = `${portalBaseUrl.replace(/\/$/, "")}/api/biometric/punch`;
+  const dbName = cfg.databaseName || "eTimeTrackParallel";
+  const tableName = cfg.tableName || "ParallelLogs";
+  const serverName = cfg.serverName || "localhost\\SQLEXPRESS";
+  const pollSec = cfg.pollIntervalSeconds || 30;
+  const sqlUser = cfg.sqlUsername || "sa";
+
+  return `# =====================================================================
+# Droxcare HRIS - eSSL eTimeTrackLite Parallel Export Live Sync Agent
+# Reads new face punches from eTimeTrackLite Parallel Database Export SQL
+# table every ${pollSec}s and pushes them to the HR Portal automatically.
+# Portal rule: Logs EVERY scan immediately, marks attendance ONLY on 1st face!
+# =====================================================================
+
+$ErrorActionPreference = "Stop"
+
+# --- Configuration (auto-generated from HR Admin Portal) ---
+$PortalEndpoint = "${endpoint}"
+$ApiKey         = "${cfg.syncSecret}"
+$DbType         = "${cfg.parallelDbType}"     # "mssql" or "mysql"
+$SqlServer      = "${serverName}"
+$DatabaseName   = "${dbName}"
+$TableName      = "${tableName}"
+$SqlUsername    = "${sqlUser}"
+$SqlPassword    = $env:ETIMETRACK_SQL_PASSWORD
+if ([string]::IsNullOrWhiteSpace($SqlPassword)) {
+  $SqlPassword = "CHANGE_THIS_TO_YOUR_SQL_PASSWORD"
+}
+# Leave $UseWindowsAuth = $true if using Windows Authentication in SQL Server
+$UseWindowsAuth = $false
+$PollSeconds    = ${pollSec}
+
+$StateDir   = Join-Path $env:ProgramData "DroxcareBiometricSync"
+$CursorFile = Join-Path $StateDir "last_log_id.txt"
+$LogFile    = Join-Path $StateDir "sync.log"
+
+if (!(Test-Path $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+
+function Write-SyncLog($msg) {
+  $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') | $msg"
+  Write-Host $line
+  Add-Content -Path $LogFile -Value $line -ErrorAction SilentlyContinue
+}
+
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+Write-SyncLog "Starting Droxcare eSSL Sync Agent -> $PortalEndpoint"
+
+while ($true) {
+  try {
+    $lastId = 0
+    if (Test-Path $CursorFile) {
+      $rawCursor = (Get-Content $CursorFile -Raw -ErrorAction SilentlyContinue)
+      if ($rawCursor -match '^\\d+$') { $lastId = [long]$rawCursor }
+    }
+
+    if ($DbType -eq "mssql") {
+      if ($UseWindowsAuth) {
+        $connStr = "Server=$SqlServer;Database=$DatabaseName;Integrated Security=True;TrustServerCertificate=True;"
+      } else {
+        $connStr = "Server=$SqlServer;Database=$DatabaseName;User Id=$SqlUsername;Password=$SqlPassword;TrustServerCertificate=True;"
+      }
+
+      $conn = New-Object System.Data.SqlClient.SqlConnection($connStr)
+      $conn.Open()
+      $cmd = $conn.CreateCommand()
+      # Supports custom ParallelLogs table (DeviceLogId) or eTimeTrackLite DeviceLogs_<M>_<Y>
+      $cmd.CommandText = @"
+SELECT TOP 200
+  DeviceLogId,
+  EmployeeCode,
+  ISNULL(EmployeeName, '') AS EmployeeName,
+  CONVERT(varchar(19), LogDate, 120) AS LogDate,
+  ISNULL(DeviceId, '') AS DeviceId,
+  ISNULL(DeviceSName, '') AS DeviceSName,
+  ISNULL(Direction, 'auto') AS Direction,
+  ISNULL(VerificationMode, ISNULL(C1, 'Face')) AS VerificationMode
+FROM [$TableName]
+WHERE DeviceLogId > @lastId
+ORDER BY DeviceLogId ASC
+"@
+      $param = $cmd.Parameters.Add("@lastId", [System.Data.SqlDbType]::BigInt)
+      $param.Value = $lastId
+
+      $reader = $cmd.ExecuteReader()
+      $batch = @()
+      $maxId = $lastId
+      while ($reader.Read()) {
+        $rowId = [long]$reader["DeviceLogId"]
+        if ($rowId -gt $maxId) { $maxId = $rowId }
+        $batch += @{
+          rawLogId         = [string]$rowId
+          employeeCode     = [string]$reader["EmployeeCode"]
+          employeeName     = [string]$reader["EmployeeName"]
+          logDate          = [string]$reader["LogDate"]
+          deviceId         = [string]$reader["DeviceId"]
+          deviceName       = [string]$reader["DeviceSName"]
+          direction        = [string]$reader["Direction"]
+          verificationMode = [string]$reader["VerificationMode"]
+          source           = "etimetracklite-parallel"
+        }
+      }
+      $reader.Close()
+      $conn.Close()
+
+      if ($batch.Count -gt 0) {
+        $payload = @{ punches = $batch } | ConvertTo-Json -Depth 5 -Compress
+        $headers = @{
+          "Content-Type" = "application/json"
+          "x-api-key"    = $ApiKey
+        }
+        $resp = Invoke-RestMethod -Uri $PortalEndpoint -Method Post -Headers $headers -Body $payload -TimeoutSec 30
+        Set-Content -Path $CursorFile -Value ([string]$maxId)
+        Write-SyncLog "Synced $($batch.Count) punch(es): inserted=$($resp.inserted), dup=$($resp.duplicatesSkipped), cursor=$maxId"
+      }
+    } else {
+      $connStr = "Driver={MySQL ODBC 8.0 Unicode Driver};Server=$SqlServer;Database=$DatabaseName;User=$SqlUsername;Password=$SqlPassword;Option=3;"
+      $conn = New-Object System.Data.Odbc.OdbcConnection($connStr)
+      $conn.Open()
+      $cmd = $conn.CreateCommand()
+      $cmd.CommandText = "SELECT DeviceLogId, EmployeeCode, IFNULL(EmployeeName, '') AS EmployeeName, DATE_FORMAT(LogDate, '%Y-%m-%d %H:%i:%s') AS LogDate, IFNULL(DeviceId, '') AS DeviceId, IFNULL(DeviceSName, '') AS DeviceSName, IFNULL(Direction, 'auto') AS Direction, COALESCE(VerificationMode, C1, 'Face') AS VerificationMode FROM \`$TableName\` WHERE DeviceLogId > ? ORDER BY DeviceLogId ASC LIMIT 200"
+      $param = $cmd.Parameters.Add("@lastId", [System.Data.Odbc.OdbcType]::BigInt)
+      $param.Value = $lastId
+      $reader = $cmd.ExecuteReader()
+      $batch = @()
+      $maxId = $lastId
+      while ($reader.Read()) {
+        $rowId = [long]$reader["DeviceLogId"]
+        if ($rowId -gt $maxId) { $maxId = $rowId }
+        $batch += @{
+          rawLogId         = [string]$rowId
+          employeeCode     = [string]$reader["EmployeeCode"]
+          employeeName     = [string]$reader["EmployeeName"]
+          logDate          = [string]$reader["LogDate"]
+          deviceId         = [string]$reader["DeviceId"]
+          deviceName       = [string]$reader["DeviceSName"]
+          direction        = [string]$reader["Direction"]
+          verificationMode = [string]$reader["VerificationMode"]
+          source           = "etimetracklite-parallel"
+        }
+      }
+      $reader.Close()
+      $conn.Close()
+
+      if ($batch.Count -gt 0) {
+        $payload = @{ punches = $batch } | ConvertTo-Json -Depth 5 -Compress
+        $headers = @{
+          "Content-Type" = "application/json"
+          "x-api-key"    = $ApiKey
+        }
+        $resp = Invoke-RestMethod -Uri $PortalEndpoint -Method Post -Headers $headers -Body $payload -TimeoutSec 30
+        Set-Content -Path $CursorFile -Value ([string]$maxId)
+        Write-SyncLog "Synced $($batch.Count) MySQL punch(es): inserted=$($resp.inserted), dup=$($resp.duplicatesSkipped), cursor=$maxId"
+      }
+    }
+  } catch {
+    Write-SyncLog "ERROR: $($_.Exception.Message)"
+  }
+
+  Start-Sleep -Seconds $PollSeconds
+}
+`;
+}

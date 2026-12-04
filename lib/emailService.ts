@@ -1847,3 +1847,263 @@ export async function sendSalaryAdjustmentEmail(
 
   return { ...res, sentTo: to, ...(cc ? { cc } : {}) };
 }
+
+export async function sendOfferLetterEmail(params: {
+  employeeName: string;
+  employeeEmail: string;
+  designation?: string;
+  department?: string;
+  dateOfJoining?: string;
+  employmentType?: "employee" | "intern";
+  grossSalary: number;
+  annualCtc: number;
+  verificationCode: string;
+  signUrl: string;
+  verifyUrl: string;
+  adminName?: string;
+  adminEmail?: string;
+  pdfBytes?: Uint8Array;
+}): Promise<{ success: boolean; sentTo?: string; error?: string }> {
+  const safeName = escapeEmailHtml(params.employeeName);
+  const safeDesig = escapeEmailHtml(params.designation || "Team Member");
+  const safeDept = escapeEmailHtml(params.department || "General");
+  const safeDoj = escapeEmailHtml(params.dateOfJoining || "As scheduled");
+  const safeCode = escapeEmailHtml(params.verificationCode);
+  const isIntern = params.employmentType === "intern";
+  const monthly = Math.round(Number(params.grossSalary) || 0);
+  const annual = Math.round(Number(params.annualCtc) || monthly * 12);
+
+  const html = buildBrandedEmailShell({
+    headerSubtitle: isIntern ? "Internship Offer Letter" : "Appointment & Offer Letter",
+    badgeText: isIntern ? "INTERNSHIP OFFER" : "OFFER LETTER",
+    badgeBg: "#FF5800",
+    accentBorderColor: "#FF5800",
+    bodyHtml: `
+      <tr>
+        <td style="padding:28px;">
+          <h2 style="margin:0 0 10px 0;font-size:21px;color:#121214;">Welcome to Droxcare, ${safeName}!</h2>
+          <p style="margin:0 0 18px 0;font-size:14px;line-height:1.65;color:#374151;">
+            We are delighted to extend your official <strong>${isIntern ? "Internship Offer Letter" : "Offer Letter"}</strong> for the role of <strong>${safeDesig}</strong> (${safeDept}). Please review the attached Offer Letter PDF and click below to <strong>approve and digitally sign</strong> your acceptance in the HRIS Portal.
+          </p>
+          <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F8FAFC;border:1px solid #E2E8F0;border-radius:14px;margin-bottom:20px;">
+            <tr>
+              <td style="padding:16px 20px;">
+                <table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;color:#1F2937;">
+                  <tr><td style="padding:5px 0;color:#6B7280;width:185px;">Position</td><td style="padding:5px 0;font-weight:700;color:#121214;">${safeDesig} (${safeDept})</td></tr>
+                  <tr><td style="padding:5px 0;color:#6B7280;">Date of Joining</td><td style="padding:5px 0;font-weight:600;">${safeDoj}</td></tr>
+                  <tr><td style="padding:5px 0;color:#6B7280;">${isIntern ? "Monthly Stipend" : "Monthly Gross Salary"}</td><td style="padding:5px 0;font-weight:800;color:#047857;">₹${monthly.toLocaleString("en-IN")}</td></tr>
+                  ${!isIntern ? `<tr><td style="padding:5px 0;color:#6B7280;">Annual CTC</td><td style="padding:5px 0;font-weight:800;color:#FF5800;">₹${annual.toLocaleString("en-IN")}</td></tr>` : ""}
+                  <tr><td style="padding:5px 0;color:#6B7280;">Verification Code</td><td style="padding:5px 0;font-family:monospace;font-weight:700;">${safeCode}</td></tr>
+                </table>
+              </td>
+            </tr>
+          </table>
+          <div style="text-align:center;margin:22px 0 14px 0;">
+            <a href="${escapeEmailHtml(params.signUrl)}" style="display:inline-block;background-color:#FF5800;color:#FFFFFF;text-decoration:none;font-size:14px;font-weight:800;padding:14px 28px;border-radius:12px;">
+              Review, Approve &amp; Digitally Sign Offer &rarr;
+            </a>
+          </div>
+          <div style="text-align:center;font-size:12px;color:#6B7280;">
+            Digital Signature Verification: <a href="${escapeEmailHtml(params.verifyUrl)}" style="color:#121214;font-weight:700;">${safeCode}</a>
+          </div>
+        </td>
+      </tr>`,
+    footerSubnote: `Issued by ${escapeEmailHtml(params.adminName || "HR Administration")} • Droxcare HRIS Portal`,
+  });
+
+  const rawEmpEmail = String(params.employeeEmail || "").trim().toLowerCase();
+  const hasRealEmpEmail = Boolean(rawEmpEmail) && !isPlaceholderEmail(rawEmpEmail);
+  const adminCcList = resolveAdminRecipients(params.adminEmail)
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => e && e !== rawEmpEmail);
+
+  const to = hasRealEmpEmail ? rawEmpEmail : adminCcList.join(", ");
+  const cc = hasRealEmpEmail && adminCcList.length > 0 ? adminCcList.join(", ") : undefined;
+  if (!to) return { success: false, error: "No valid recipient email found." };
+
+  const safeSlug = (params.employeeName || "Employee").replace(/[^a-z0-9_-]+/gi, "_");
+  const extraAttachments: MailAttachment[] = params.pdfBytes
+    ? [
+        {
+          filename: `Offer_Letter_${safeSlug}.pdf`,
+          content: Buffer.from(params.pdfBytes),
+          contentType: "application/pdf",
+        },
+      ]
+    : [];
+
+  const res = await deliverBrandedMail({
+    to,
+    ...(cc ? { cc } : {}),
+    subject: `HRIS Portal — Official Offer Letter & Digital Sign-Off | ${params.employeeName}`,
+    text: `Congratulations ${params.employeeName}!\n\nYour Offer Letter for ${params.designation || "Team Member"} (${params.department || "General"}) is attached.\nMonthly Gross: ₹${monthly.toLocaleString("en-IN")} | Annual CTC: ₹${annual.toLocaleString("en-IN")}\nVerification Code: ${params.verificationCode}\n\nApprove & Digitally Sign Online: ${params.signUrl}\nVerify Document Seal: ${params.verifyUrl}`,
+    html,
+    extraAttachments,
+    logLabel: `Offer letter (${params.employeeName})`,
+  });
+
+  return { ...res, sentTo: to };
+}
+
+export async function sendSignedOfferConfirmationEmail(params: {
+  employeeName: string;
+  employeeEmail: string;
+  designation?: string;
+  signedAt: string;
+  verificationCode: string;
+  verifyUrl: string;
+  adminEmail?: string;
+  pdfBytes?: Uint8Array;
+}): Promise<{ success: boolean; error?: string }> {
+  const safeName = escapeEmailHtml(params.employeeName);
+  const safeCode = escapeEmailHtml(params.verificationCode);
+  const safeSigned = escapeEmailHtml(params.signedAt.slice(0, 19).replace("T", " "));
+
+  const html = buildBrandedEmailShell({
+    headerSubtitle: "Signed Offer Confirmation",
+    badgeText: "OFFER SIGNED",
+    badgeBg: "#10B981",
+    accentBorderColor: "#10B981",
+    bodyHtml: `
+      <tr>
+        <td style="padding:28px;">
+          <h2 style="margin:0 0 10px 0;font-size:21px;color:#121214;">Offer Letter Approved &amp; Digitally Signed</h2>
+          <p style="margin:0 0 16px 0;font-size:14px;line-height:1.65;color:#374151;">
+            <strong>${safeName}</strong> has reviewed, approved, and digitally signed the Offer Letter for <strong>${escapeEmailHtml(params.designation || "Team Member")}</strong>. The dual-signed Offer Letter PDF is attached for your records.
+          </p>
+          <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:14px 18px;font-size:13px;color:#065F46;">
+            <div><strong>Signed Timestamp:</strong> ${safeSigned}</div>
+            <div style="margin-top:4px;"><strong>Verification Seal:</strong> <a href="${escapeEmailHtml(params.verifyUrl)}" style="color:#065F46;font-weight:700;">${safeCode}</a></div>
+          </div>
+        </td>
+      </tr>`,
+    footerSubnote: "Dual-signed digital employment record • Droxcare HRIS Portal",
+  });
+
+  const rawEmpEmail = String(params.employeeEmail || "").trim().toLowerCase();
+  const hasRealEmpEmail = Boolean(rawEmpEmail) && !isPlaceholderEmail(rawEmpEmail);
+  const adminCc = resolveAdminRecipients(params.adminEmail)
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => e && e !== rawEmpEmail);
+
+  const to = hasRealEmpEmail ? rawEmpEmail : adminCc.join(", ");
+  const cc = hasRealEmpEmail && adminCc.length > 0 ? adminCc.join(", ") : undefined;
+  if (!to) return { success: false, error: "No valid recipient email." };
+
+  const safeSlug = (params.employeeName || "Employee").replace(/[^a-z0-9_-]+/gi, "_");
+  const extraAttachments: MailAttachment[] = params.pdfBytes
+    ? [
+        {
+          filename: `Signed_Offer_Letter_${safeSlug}.pdf`,
+          content: Buffer.from(params.pdfBytes),
+          contentType: "application/pdf",
+        },
+      ]
+    : [];
+
+  return deliverBrandedMail({
+    to,
+    ...(cc ? { cc } : {}),
+    subject: `HRIS Portal — Signed Offer Letter Confirmed (${params.employeeName})`,
+    text: `${params.employeeName} approved and digitally signed their Offer Letter.\nSigned At: ${params.signedAt}\nVerification Code: ${params.verificationCode}\nVerify: ${params.verifyUrl}`,
+    html,
+    extraAttachments,
+    logLabel: `Signed offer confirmation (${params.employeeName})`,
+  });
+}
+
+export async function sendWarningLetterEmail(params: {
+  employeeName: string;
+  employeeEmail: string;
+  warningLevel: string;
+  subject: string;
+  incidentDate: string;
+  reason: string;
+  correctiveAction?: string;
+  deadlineDate?: string;
+  verificationCode: string;
+  verifyUrl: string;
+  issuedBy?: string;
+  issuerEmail?: string;
+  pdfBytes?: Uint8Array;
+}): Promise<{ success: boolean; sentTo?: string; error?: string }> {
+  const safeName = escapeEmailHtml(params.employeeName);
+  const safeLevel = escapeEmailHtml(params.warningLevel);
+  const safeSubj = escapeEmailHtml(params.subject);
+  const safeReason = escapeEmailHtml(params.reason).replace(/\n/g, "<br/>");
+  const safeAction = escapeEmailHtml(params.correctiveAction || "").replace(/\n/g, "<br/>");
+  const safeCode = escapeEmailHtml(params.verificationCode);
+  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://hrdroxcare.vercel.app").replace(
+    /\/$/,
+    ""
+  );
+
+  const html = buildBrandedEmailShell({
+    headerSubtitle: "Formal Disciplinary Notice",
+    badgeText: params.warningLevel.toUpperCase(),
+    badgeBg: "#E11D48",
+    accentBorderColor: "#E11D48",
+    bodyHtml: `
+      <tr>
+        <td style="padding:28px;">
+          <h2 style="margin:0 0 10px 0;font-size:20px;color:#121214;">${safeLevel}: ${safeSubj}</h2>
+          <p style="margin:0 0 16px 0;font-size:14px;line-height:1.6;color:#374151;">
+            Dear <strong>${safeName}</strong>, please find attached an official <strong>${safeLevel}</strong> issued in the Droxcare HRIS Portal by <strong>${escapeEmailHtml(params.issuedBy || "HR Administration")}</strong>.
+          </p>
+          <table width="100%" cellpadding="0" cellspacing="0" style="background:#FFF1F2;border:1px solid #FECDD3;border-radius:14px;margin-bottom:18px;">
+            <tr>
+              <td style="padding:16px 20px;font-size:13px;color:#1F2937;">
+                <div><strong>Incident Date:</strong> ${escapeEmailHtml(params.incidentDate)}</div>
+                <div style="margin-top:8px;"><strong>Details:</strong><br/>${safeReason}</div>
+                ${safeAction ? `<div style="margin-top:8px;"><strong>Required Corrective Action:</strong><br/>${safeAction}</div>` : ""}
+                ${params.deadlineDate ? `<div style="margin-top:8px;"><strong>Review Deadline:</strong> ${escapeEmailHtml(params.deadlineDate)}</div>` : ""}
+                <div style="margin-top:8px;"><strong>Digital Verification Code:</strong> <a href="${escapeEmailHtml(params.verifyUrl)}" style="color:#BE123C;font-weight:700;">${safeCode}</a></div>
+              </td>
+            </tr>
+          </table>
+          <div style="text-align:center;">
+            <a href="${baseUrl}/employee" style="display:inline-block;background-color:#121214;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:700;padding:12px 24px;border-radius:10px;">
+              View &amp; Acknowledge in Employee Portal &rarr;
+            </a>
+          </div>
+        </td>
+      </tr>`,
+    footerSubnote: "Maintained in your official HR record • Droxcare HRIS Portal",
+  });
+
+  const rawEmpEmail = String(params.employeeEmail || "").trim().toLowerCase();
+  const hasRealEmpEmail = Boolean(rawEmpEmail) && !isPlaceholderEmail(rawEmpEmail);
+  const adminCc = resolveAdminRecipients(params.issuerEmail)
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => e && e !== rawEmpEmail);
+
+  const to = hasRealEmpEmail ? rawEmpEmail : adminCc.join(", ");
+  const cc = hasRealEmpEmail && adminCc.length > 0 ? adminCc.join(", ") : undefined;
+  if (!to) return { success: false, error: "No valid recipient email." };
+
+  const safeSlug = (params.employeeName || "Employee").replace(/[^a-z0-9_-]+/gi, "_");
+  const extraAttachments: MailAttachment[] = params.pdfBytes
+    ? [
+        {
+          filename: `Warning_Letter_${safeSlug}.pdf`,
+          content: Buffer.from(params.pdfBytes),
+          contentType: "application/pdf",
+        },
+      ]
+    : [];
+
+  const res = await deliverBrandedMail({
+    to,
+    ...(cc ? { cc } : {}),
+    subject: `HRIS Portal — ${params.warningLevel}: ${params.subject} (${params.employeeName})`,
+    text: `Official ${params.warningLevel} — ${params.employeeName}\nSubject: ${params.subject}\nIncident Date: ${params.incidentDate}\n\n${params.reason}\n${params.correctiveAction ? `\nCorrective Action: ${params.correctiveAction}` : ""}\nVerification Code: ${params.verificationCode}\nVerify: ${params.verifyUrl}`,
+    html,
+    extraAttachments,
+    logLabel: `Warning letter (${params.employeeName})`,
+  });
+
+  return { ...res, sentTo: to };
+}
