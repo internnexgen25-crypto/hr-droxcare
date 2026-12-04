@@ -706,8 +706,8 @@ console.log("[PASS] leave quota & exhaustion capping tests");
   );
   assert(
     Buffer.from(offerBytes.slice(0, 5)).toString("ascii") === "%PDF-" &&
-      (await PDFDocument.load(offerBytes)).getPageCount() === 1,
-    "Expected valid 1-page signed Offer Letter PDF"
+      (await PDFDocument.load(offerBytes)).getPageCount() === 2,
+    "Expected valid 2-page signed Offer Letter PDF (Offer Letter + Company Rules)"
   );
 
   const warnBytes = await hlPdf.createWarningLetterPdfBytes(
@@ -859,8 +859,8 @@ console.log("[PASS] leave quota & exhaustion capping tests");
   );
   assert(
     Buffer.from(internOfferBytes.slice(0, 5)).toString("ascii") === "%PDF-" &&
-      (await PDFDocument.load(internOfferBytes)).getPageCount() === 1,
-    "Expected valid 1-page Intern Offer Letter PDF"
+      (await PDFDocument.load(internOfferBytes)).getPageCount() === 2,
+    "Expected valid 2-page Intern Offer Letter PDF (Offer Letter + Company Rules)"
   );
   console.log("[PASS] automatic employee code & intern stipend payroll/offer tests");
 
@@ -931,8 +931,10 @@ console.log("[PASS] leave quota & exhaustion capping tests");
   );
   console.log("[PASS] eSSL eTimeTrackLite parallel export & 1st-face attendance tests");
 
-  // 25. Offer-Sign onboarding credential encryption & signup/existing-employee bypass checks
+  // 25. Offer-Sign onboarding, 5-working-day expiry/auto-delete & Onboarding page checks
   const onboardMod = loadTsModule("lib/onboardingSecret.ts");
+  const offerValidMod = loadTsModule("lib/offerValidity.ts");
+  const offerSvcMod = loadTsModule("lib/offerLetterService.ts");
   const genPwd = onboardMod.generateInitialPortalPassword();
   assert(
     genPwd.startsWith("Dxc@") && genPwd.length === 10,
@@ -946,16 +948,66 @@ console.log("[PASS] leave quota & exhaustion capping tests");
       onboardMod.decryptPendingPassword(encPwd + "tampered") === null,
     "Expected AES-256-GCM encrypted onboarding password roundtrip and tamper rejection"
   );
-  const signRouteSrc = fs.readFileSync(path.join(process.cwd(), "app", "api", "offers", "sign", "route.ts"), "utf8");
-  const signupPageSrc = fs.readFileSync(path.join(process.cwd(), "app", "signup", "page.tsx"), "utf8");
+
+  // 5 working days from Friday 2026-12-04 10:00 IST skips Sat/Sun -> Friday 2026-12-11 end of IST day
+  const exp5 = offerValidMod.addWorkingDaysIst(new Date("2026-12-04T04:30:00Z"), 5);
   assert(
-    signRouteSrc.includes("sendOnboardingCredentialsEmail") &&
-      signRouteSrc.includes("offerSigned: true") &&
-      signupPageSrc.includes("offer-onboarding") &&
-      signupPageSrc.includes("Offer Letter not needed"),
-    "Expected Offer Sign route to email credentials on Done and Signup page to support Offer Signing + Existing bypass"
+    exp5.toISOString().startsWith("2026-12-11T18:29:59"),
+    `Expected 5 working days from Fri 2026-12-04 to expire Fri 2026-12-11 23:59:59 IST, got ${exp5.toISOString()}`
   );
-  console.log("[PASS] offer-sign onboarding credentials & signup bypass tests");
+  assert(
+    offerValidMod.isOfferExpired(
+      { status: "pending_signature", expiresAt: exp5.toISOString() },
+      new Date("2026-12-11T18:00:00Z")
+    ) === false &&
+      offerValidMod.isOfferExpired(
+        { status: "pending_signature", expiresAt: exp5.toISOString() },
+        new Date("2026-12-11T18:35:00Z")
+      ) === true &&
+      offerValidMod.isOfferExpired(
+        { status: "signed", employeeSignedAt: "2026-12-05T05:00:00Z", expiresAt: exp5.toISOString() },
+        new Date("2026-12-20T00:00:00Z")
+      ) === false,
+    "Expected unsigned offers past 5 working days to be marked expired while signed offers never expire"
+  );
+  const yr = new Date().getFullYear();
+  const nextTemp = offerSvcMod.generateTemporaryEmployeeId(
+    [{ temporaryEmployeeId: `TMP-${yr}-001` }],
+    [{ temporaryEmployeeId: `TMP-${yr}-002` }]
+  );
+  assert.strictEqual(
+    nextTemp,
+    `TMP-${yr}-003`,
+    "Expected sequential unique Temporary Employee ID generation"
+  );
+
+  const signRouteSrc = fs.readFileSync(path.join(process.cwd(), "app", "api", "offers", "sign", "route.ts"), "utf8");
+  const offersRouteSrc = fs.readFileSync(path.join(process.cwd(), "app", "api", "offers", "route.ts"), "utf8");
+  const onboardCompSrc = fs.readFileSync(path.join(process.cwd(), "app", "components", "OnboardingPortal.tsx"), "utf8");
+  const signupPageSrc = fs.readFileSync(path.join(process.cwd(), "app", "signup", "page.tsx"), "utf8");
+  const hrPdfSrc = fs.readFileSync(path.join(process.cwd(), "lib", "hrLettersPdf.ts"), "utf8");
+  const offerValidSrc = fs.readFileSync(path.join(process.cwd(), "lib", "offerValidity.ts"), "utf8");
+  assert(
+    offerValidMod.isKrunalOfferAdmin({ role: "admin", name: "Krunal Mistry" }) === true &&
+      offerValidMod.isKrunalOfferAdmin({ role: "admin", email: "krunal@droxcare.com" }) === true &&
+      offerValidMod.isKrunalOfferAdmin({ role: "admin", name: "Akshay Parakh" }) === false &&
+      offerValidMod.isKrunalOfferAdmin({ role: "employee", name: "Krunal" }) === false &&
+      fs.existsSync(path.join(process.cwd(), "public", "krunal-signature.png")) &&
+      fs.existsSync(path.join(process.cwd(), "public", "nexgen-stamp.png")) &&
+      offersRouteSrc.includes("isKrunalOfferAdmin") &&
+      offersRouteSrc.includes("create_temp_offer") &&
+      offersRouteSrc.includes("sendEmail: false") &&
+      signRouteSrc.includes('addDoc("users"') &&
+      signRouteSrc.includes("activatedCredentials") &&
+      signRouteSrc.includes("offerSigned: true") &&
+      signupPageSrc.includes("OnboardingPortal") &&
+      onboardCompSrc.includes("Temporary Employee ID") &&
+      hrPdfSrc.includes("nexgen-stamp.png") &&
+      hrPdfSrc.includes("krunal-signature.png") &&
+      offerValidSrc.includes("NEXGEN CONSUMER ELECTRONIC SERVICES PVT. LTD."),
+    "Expected Krunal-only Offer generation without emails, real stamp/sign PNGs, and Temp-to-Employee onboarding separation"
+  );
+  console.log("[PASS] offer onboarding, Temp ID, 5-working-day expiry & 2-page PDF tests");
 
   // 26. Parallel Database Export (MS SQL & MySQL) eTimeTrackLite Windows Sync Agent script generation
   const bioSrv = loadTsModule("lib/biometricSyncServer.ts");

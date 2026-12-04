@@ -192,9 +192,9 @@ export default function LoginPage() {
       }}
       footer={
         <>
-          Don&apos;t have an account?{" "}
-          <Link href="/signup" className="text-[#FF5800] hover:text-[#D94A00] font-semibold hover:underline">
-            Sign Up
+          New joinee with an Offer Letter?{" "}
+          <Link href="/onboarding" className="text-[#FF5800] hover:text-[#D94A00] font-semibold hover:underline">
+            Onboarding Portal
           </Link>
         </>
       }

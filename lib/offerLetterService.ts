@@ -1,46 +1,212 @@
 import { randomBytes } from "crypto";
-import { addDoc, getDoc } from "@/lib/localdb";
+import { addDoc, deleteDoc, getCollection, getDoc, updateDoc } from "@/lib/localdb";
 import { computeDocumentSealHash, generateVerificationCode } from "@/lib/digitalSignature";
 import { createOfferLetterPdfBytes } from "@/lib/hrLettersPdf";
 import { sendOfferLetterEmail } from "@/lib/emailService";
 import { resolveSalaryConfig } from "@/lib/salaryBreakdown";
 import { encryptPendingPassword } from "@/lib/onboardingSecret";
 import { recordAuditLog } from "@/lib/auditLogger";
+import {
+  DEFAULT_OFFER_VALIDITY_WORKING_DAYS,
+  DEFAULT_OFFICE_LOCATION,
+  DEFAULT_PROBATION_MONTHS,
+  KRUNAL_SIGNATORY_NAME,
+  KRUNAL_SIGNATORY_TITLE,
+  addWorkingDaysIst,
+  isOfferExpired,
+} from "@/lib/offerValidity";
 import type { DigitalSignatureConfig, OfferLetterRecord, User } from "@/lib/types";
 
-export function buildOfferUrls(signToken: string, verificationCode: string) {
+export function buildOfferUrls(
+  signToken: string,
+  verificationCode: string,
+  temporaryEmployeeId?: string
+) {
   const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://hrdroxcare.vercel.app").replace(
     /\/$/,
     ""
   );
+  const onboardingQuery = temporaryEmployeeId
+    ? `?tempId=${encodeURIComponent(temporaryEmployeeId)}`
+    : "";
   return {
     signUrl: `${baseUrl}/offer/${encodeURIComponent(signToken)}`,
-    signupUrl: `${baseUrl}/signup`,
+    onboardingUrl: `${baseUrl}/onboarding${onboardingQuery}`,
+    signupUrl: `${baseUrl}/onboarding${onboardingQuery}`,
     loginUrl: `${baseUrl}/login`,
     verifyUrl: `${baseUrl}/verify?code=${encodeURIComponent(verificationCode)}`,
   };
 }
 
 /**
- * Generates an official Offer Letter record with optional Admin Digital Signature,
- * builds its PDF, saves to Firestore `offerLetters`, logs an audit event, and dispatches
- * the Offer Letter email with Approve & Sign link.
+ * Generates the next unique Temporary Employee ID (e.g., TMP-2026-001)
+ * that new joinees enter on the Onboarding page to view & sign their Offer Letter.
+ */
+export function generateTemporaryEmployeeId(
+  existingOffers: Array<{ temporaryEmployeeId?: string }>,
+  existingUsers: Array<{ temporaryEmployeeId?: string }> = []
+): string {
+  const year = new Date().getFullYear();
+  const prefix = `TMP-${year}-`;
+  let maxSeq = 0;
+  const used = new Set<string>();
+
+  for (const item of [...existingOffers, ...existingUsers]) {
+    const raw = String(item.temporaryEmployeeId ?? "").trim().toUpperCase();
+    if (!raw) continue;
+    used.add(raw);
+    if (raw.startsWith(prefix)) {
+      const n = Number.parseInt(raw.slice(prefix.length), 10);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+
+  let next = maxSeq + 1;
+  while (used.has(`${prefix}${String(next).padStart(3, "0")}`)) {
+    next += 1;
+  }
+  return `${prefix}${String(next).padStart(3, "0")}`;
+}
+
+export function generateOfferRefNumber(
+  existingOffers: Array<{ refNumber?: string }>
+): string {
+  const now = new Date();
+  const yr = now.getFullYear();
+  const mo = now.getMonth() + 1; // 1..12
+  const fyStart = mo >= 4 ? yr % 100 : (yr - 1) % 100;
+  const fyEnd = (fyStart + 1) % 100;
+  const fySuffix = `${String(fyStart).padStart(2, "0")}-${String(fyEnd).padStart(2, "0")}`;
+  const prefix = "NCES/HRD/";
+  let maxSeq = 0;
+  for (const item of existingOffers) {
+    const raw = String(item.refNumber ?? "").trim().toUpperCase();
+    const match = raw.match(/^NCES\/HR(?:D)?\/(\d+)/);
+    if (match) {
+      const n = Number.parseInt(match[1], 10);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(3, "0")}/${fySuffix}`;
+}
+
+/**
+ * Automatically purges any unsigned Offer Letters whose 5-working-day validity has expired
+ * and cleans up their un-onboarded provisional user accounts (offerSigned === false).
+ */
+export async function purgeExpiredOffers(now = new Date()): Promise<{
+  deletedOfferIds: string[];
+  deletedTempIds: string[];
+  deletedUserIds: string[];
+}> {
+  const deletedOfferIds: string[] = [];
+  const deletedTempIds: string[] = [];
+  const deletedUserIds: string[] = [];
+
+  try {
+    const offers = await getCollection<OfferLetterRecord>("offerLetters", undefined, true);
+    const expiredOffers = offers.filter((o) => Boolean(o.id) && isOfferExpired(o, now));
+    if (expiredOffers.length === 0) {
+      return { deletedOfferIds, deletedTempIds, deletedUserIds };
+    }
+
+    const users = await getCollection<User>("users", undefined, true);
+    const userById = new Map(users.map((u) => [u.id, u]));
+
+    for (const offer of expiredOffers) {
+      if (!offer.id) continue;
+      await deleteDoc("offerLetters", offer.id).catch(() => {});
+      deletedOfferIds.push(offer.id);
+      if (offer.temporaryEmployeeId) {
+        deletedTempIds.push(offer.temporaryEmployeeId);
+      }
+
+      if (offer.userId) {
+        const linkedUser = userById.get(offer.userId);
+        // Only auto-delete un-activated onboarding candidates (never active/existing staff)
+        if (
+          linkedUser &&
+          linkedUser.role !== "admin" &&
+          linkedUser.offerSigned === false &&
+          !linkedUser.isExEmployee
+        ) {
+          await deleteDoc("users", linkedUser.id).catch(() => {});
+          deletedUserIds.push(linkedUser.id);
+        }
+      }
+
+      await recordAuditLog({
+        editorId: "system",
+        editorName: "Auto-Cleanup (5 Working Days Expiry)",
+        employeeCode: offer.temporaryEmployeeId || offer.employeeCode || "—",
+        employeeName: offer.employeeName,
+        date: now.toISOString().slice(0, 10),
+        field: "Expired Offer Auto-Deleted",
+        fromState: `pending (${offer.temporaryEmployeeId || offer.verificationCode})`,
+        toState: "auto-deleted after 5 working days unsigned",
+        changeType: "summary",
+      }).catch(() => {});
+    }
+  } catch (err) {
+    console.warn("purgeExpiredOffers warning:", err);
+  }
+
+  return { deletedOfferIds, deletedTempIds, deletedUserIds };
+}
+
+export interface OfferCandidateInput {
+  id?: string;
+  name: string;
+  email: string;
+  employeeCode?: string;
+  empCode?: string;
+  temporaryEmployeeId?: string;
+  designation?: string;
+  department?: string;
+  dateOfJoining?: string;
+  doj?: string;
+  employmentType?: "employee" | "intern";
+  stipend?: number;
+  basicSalary?: number;
+  basic?: number;
+  hra?: number;
+  otherAllowances?: number;
+  other?: number;
+  salary?: number;
+  address?: string;
+  officeLocation?: string;
+  role?: "employee" | "admin";
+  totalLeaves?: number;
+  bankAccount?: string;
+  ifscCode?: string;
+}
+
+/**
+ * Core generator for official 2-page Offer Letters (with Temporary Employee ID & 5-working-day validity).
+ * When `isPendingCandidate` is true (`!candidate.id`), NO user row is created yet — the employee
+ * stays strictly in Temp Stage until they accept & sign on the Onboarding Portal.
  */
 export async function createAndSendOfferLetterForUser(params: {
-  user: User;
+  user: OfferCandidateInput;
   adminUser: { id: string; name?: string; email?: string };
   initialPassword?: string;
+  officeLocation?: string;
+  candidateAddress?: string;
+  sendEmail?: boolean;
 }): Promise<{
   offer: OfferLetterRecord;
   emailSent: boolean;
   emailError?: string;
 }> {
-  const { user, adminUser, initialPassword } = params;
-  const sigConfig = await getDoc<DigitalSignatureConfig>("hrSignatures", "default").catch(
-    () => null
-  );
+  const { user, adminUser, initialPassword, sendEmail = false } = params;
+  const isExistingUser = Boolean(user.id);
+  const [sigConfig, existingOffers, existingUsers] = await Promise.all([
+    getDoc<DigitalSignatureConfig>("hrSignatures", "default").catch(() => null),
+    getCollection<OfferLetterRecord>("offerLetters", undefined, true).catch(() => []),
+    getCollection<User>("users", undefined, true).catch(() => []),
+  ]);
 
-  const sal = resolveSalaryConfig(user);
+  const sal = resolveSalaryConfig(user as unknown as User);
   const employmentType = user.employmentType === "intern" ? "intern" : "employee";
   const basicSalary = Math.round(sal.basic);
   const hra = employmentType === "intern" ? 0 : Math.round(sal.hra);
@@ -48,15 +214,26 @@ export async function createAndSendOfferLetterForUser(params: {
   const grossSalary = basicSalary + hra + otherAllowances;
   const annualCtc = grossSalary * 12;
 
-  const nowIso = new Date().toISOString();
-  const verificationCode = generateVerificationCode("OFR", `${user.id}:${user.email}`);
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const expiresAtIso = addWorkingDaysIst(now, DEFAULT_OFFER_VALIDITY_WORKING_DAYS).toISOString();
+  const verificationCode = generateVerificationCode("OFR", `${user.id || "temp"}:${user.email}`);
   const signToken = randomBytes(24).toString("hex");
-  const empCode = user.employeeCode || user.empCode || "—";
+  const empCode = user.employeeCode || user.empCode || "AUTO";
+  const temporaryEmployeeId =
+    user.temporaryEmployeeId?.trim() || generateTemporaryEmployeeId(existingOffers, existingUsers);
+  const refNumber = generateOfferRefNumber(existingOffers);
+  const resolvedLocation =
+    params.officeLocation?.trim() || user.officeLocation?.trim() || DEFAULT_OFFICE_LOCATION;
+  const resolvedAddress =
+    params.candidateAddress?.trim() || user.address?.trim() || user.email || "";
 
   const sealHash = computeDocumentSealHash({
     type: "OFFER_LETTER",
     verificationCode,
-    userId: user.id,
+    temporaryEmployeeId,
+    refNumber,
+    userId: user.id || temporaryEmployeeId,
     employeeEmail: user.email,
     grossSalary,
     dateOfJoining: user.dateOfJoining || user.doj || "",
@@ -64,9 +241,14 @@ export async function createAndSendOfferLetterForUser(params: {
   });
 
   const baseRecord: OfferLetterRecord = {
-    userId: user.id,
+    userId: user.id || "",
+    isPendingCandidate: !isExistingUser,
+    temporaryEmployeeId,
+    refNumber,
     employeeName: user.name,
     employeeEmail: user.email,
+    candidateAddress: resolvedAddress,
+    officeLocation: resolvedLocation,
     employeeCode: empCode,
     designation: user.designation || (employmentType === "intern" ? "Intern" : "Associate"),
     department: user.department || "General",
@@ -78,40 +260,70 @@ export async function createAndSendOfferLetterForUser(params: {
     otherAllowances,
     grossSalary,
     annualCtc,
+    probationMonths: DEFAULT_PROBATION_MONTHS,
+    workingDaysValidity: DEFAULT_OFFER_VALIDITY_WORKING_DAYS,
+    expiresAt: expiresAtIso,
+    ...(!isExistingUser
+      ? {
+          pendingRole: user.role === "admin" ? "admin" : "employee",
+          pendingTotalLeaves:
+            typeof user.totalLeaves === "number" ? user.totalLeaves : undefined,
+          pendingBankAccount: user.bankAccount || "",
+          pendingIfscCode: user.ifscCode || "",
+        }
+      : {}),
     status: "pending_signature",
     verificationCode,
     sealHash,
     signToken,
-    adminApprovedBy: adminUser.name || "HR Administration",
+    adminApprovedBy: adminUser.name || KRUNAL_SIGNATORY_NAME,
     adminApprovedAt: nowIso,
-    adminSignatoryName: sigConfig?.signatoryName || adminUser.name || "HR Administrator",
-    adminSignatoryTitle: sigConfig?.signatoryTitle || "Authorized HR Signatory",
+    adminSignatoryName: KRUNAL_SIGNATORY_NAME,
+    adminSignatoryTitle: KRUNAL_SIGNATORY_TITLE,
     adminSignatureUrl: sigConfig?.signatureDataUrl || "",
     adminSignatureCode: sigConfig?.signatureId || "",
     createdAt: nowIso,
     updatedAt: nowIso,
   };
 
-  const pdfBytes = await createOfferLetterPdfBytes(baseRecord);
-  const { signUrl, signupUrl, verifyUrl } = buildOfferUrls(signToken, verificationCode);
+  if (isExistingUser && user.id && !user.temporaryEmployeeId) {
+    await updateDoc("users", user.id, {
+      temporaryEmployeeId,
+      officeLocation: resolvedLocation,
+      ...(resolvedAddress && resolvedAddress !== user.email ? { address: resolvedAddress } : {}),
+    }).catch(() => {});
+  }
 
-  const emailRes = await sendOfferLetterEmail({
-    employeeName: user.name,
-    employeeEmail: user.email,
-    designation: baseRecord.designation,
-    department: baseRecord.department,
-    dateOfJoining: baseRecord.dateOfJoining,
-    employmentType,
-    grossSalary,
-    annualCtc,
-    verificationCode,
-    signUrl,
-    signupUrl,
-    verifyUrl,
-    adminName: baseRecord.adminSignatoryName,
-    adminEmail: adminUser.email,
-    pdfBytes,
-  });
+  let emailRes: { success: boolean; error?: string } = { success: false };
+  if (sendEmail) {
+    const pdfBytes = await createOfferLetterPdfBytes(baseRecord);
+    const { signUrl, onboardingUrl, verifyUrl } = buildOfferUrls(
+      signToken,
+      verificationCode,
+      temporaryEmployeeId
+    );
+    emailRes = await sendOfferLetterEmail({
+      employeeName: user.name,
+      employeeEmail: user.email,
+      temporaryEmployeeId,
+      refNumber,
+      officeLocation: resolvedLocation,
+      expiresAt: expiresAtIso,
+      designation: baseRecord.designation,
+      department: baseRecord.department,
+      dateOfJoining: baseRecord.dateOfJoining,
+      employmentType,
+      grossSalary,
+      annualCtc,
+      verificationCode,
+      signUrl,
+      signupUrl: onboardingUrl,
+      verifyUrl,
+      adminName: baseRecord.adminSignatoryName,
+      adminEmail: adminUser.email,
+      pdfBytes,
+    });
+  }
 
   const pendingPasswordEnc = initialPassword ? encryptPendingPassword(initialPassword) : "";
   const toPersist: OfferLetterRecord = {
@@ -124,13 +336,13 @@ export async function createAndSendOfferLetterForUser(params: {
   const offerId = await addDoc("offerLetters", toPersist as unknown as Record<string, unknown>);
   await recordAuditLog({
     editorId: adminUser.id || "admin",
-    editorName: adminUser.name || "Administrator",
-    employeeCode: empCode,
+    editorName: adminUser.name || KRUNAL_SIGNATORY_NAME,
+    employeeCode: temporaryEmployeeId,
     employeeName: user.name,
     date: nowIso.slice(0, 10),
-    field: "Offer Letter Issued",
-    fromState: "new hire",
-    toState: `${verificationCode} (Email ${emailRes.success ? "sent" : "failed"})`,
+    field: isExistingUser ? "Offer Letter Generated" : "Temporary Onboarding Offer Generated",
+    fromState: "temp offer",
+    toState: `${temporaryEmployeeId} | ${refNumber} (No email sent — PDF ready)`,
     changeType: "summary",
   });
 

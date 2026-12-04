@@ -1,15 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCollection, getDoc, updateDoc, deleteDoc, addDoc } from "@/lib/localdb";
-import { User } from "@/lib/types";
+import { isOfferExpired } from "@/lib/offerValidity";
+import { OfferLetterRecord, User } from "@/lib/types";
 import { ensurePayslipsForAllEmployees, recalculatePayslipsForEmployee } from "@/lib/payroll";
 import { requireAdmin, requireAuth } from "@/lib/authServer";
 import { hashPassword } from "@/lib/password";
 import { syncScheduledResignations } from "@/lib/resignationService";
 import { sendSalaryAdjustmentEmail } from "@/lib/emailService";
 import { recordAuditLog } from "@/lib/auditLogger";
-import { createAndSendOfferLetterForUser } from "@/lib/offerLetterService";
+import { purgeExpiredOffers } from "@/lib/offerLetterService";
 import { collectAllEmployeeCodes, generateNextEmployeeCode } from "@/lib/employeeCode";
-import { generateInitialPortalPassword } from "@/lib/onboardingSecret";
 import {
   isDirectPayslipEmployee,
   resolveSalaryConfig,
@@ -20,7 +20,10 @@ import {
 // GET /api/users — list all users (admin) or self (employee)
 export async function GET(req: NextRequest) {
   try {
-    await syncScheduledResignations();
+    await Promise.all([
+      syncScheduledResignations(),
+      purgeExpiredOffers().catch(() => {}),
+    ]);
     const auth = await requireAuth(req);
     if (auth.error) return auth.error;
 
@@ -56,6 +59,9 @@ export async function POST(req: NextRequest) {
       designation,
       department,
       dateOfJoining,
+      address,
+      candidateAddress,
+      officeLocation,
       basicSalary,
       basic,
       hra,
@@ -73,14 +79,7 @@ export async function POST(req: NextRequest) {
     const rawInputPassword = String(password ?? "").trim();
     const resolvedRole = role === "admin" ? "admin" : "employee";
     const resolvedEmploymentType = employmentType === "intern" ? "intern" : "employee";
-    const isExistingEmployee = Boolean(body.isExistingEmployee);
-    const shouldSendOffer =
-      !isExistingEmployee && body.sendOfferLetter !== false && resolvedRole === "employee";
-
-    const normalizedPassword =
-      shouldSendOffer && (!rawInputPassword || rawInputPassword.toUpperCase() === "AUTO")
-        ? generateInitialPortalPassword()
-        : rawInputPassword;
+    const normalizedPassword = rawInputPassword;
 
     if (!normalizedName) {
       return NextResponse.json({ error: "Employee Name is required." }, { status: 400 });
@@ -92,9 +91,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Password is required." }, { status: 400 });
     }
 
-    const allUsers = await getCollection<Omit<User, "id">>("users");
+    await purgeExpiredOffers().catch(() => {});
+    const allUsers = await getCollection<Omit<User, "id">>("users", undefined, true);
+    const activeOffers = await getCollection<OfferLetterRecord>("offerLetters", undefined, true).catch(() => []);
 
-    // Check email uniqueness (old ex-employee emails stay retired so rejoining uses a new ID & password)
+    // Check email uniqueness against permanent users & active pending offers
     const matchedEmailUser = allUsers.find(
       (u) => String(u.email ?? "").trim().toLowerCase() === normalizedEmail
     );
@@ -104,6 +105,23 @@ export async function POST(req: NextRequest) {
           error: matchedEmailUser.isExEmployee
             ? "This email belongs to an ex-employee account and cannot be reused. Rejoining employees must use a new Login ID (email) and password."
             : "An employee with this email already exists.",
+        },
+        { status: 409 }
+      );
+    }
+
+    const matchedPendingOffer = activeOffers.find(
+      (o) =>
+        o.status !== "revoked" &&
+        o.status !== "signed" &&
+        !o.employeeSignedAt &&
+        !isOfferExpired(o) &&
+        String(o.employeeEmail ?? "").trim().toLowerCase() === normalizedEmail
+    );
+    if (matchedPendingOffer) {
+      return NextResponse.json(
+        {
+          error: `An active Onboarding Offer (${matchedPendingOffer.temporaryEmployeeId || matchedPendingOffer.verificationCode}) already exists for this email.`,
         },
         { status: 409 }
       );
@@ -186,6 +204,8 @@ export async function POST(req: NextRequest) {
     const dojStr = dateOfJoining ? String(dateOfJoining).trim() : "";
     const desigStr = designation ? String(designation).trim() : "";
     const deptStr = department ? String(department).trim() : "";
+    const addrStr = String(candidateAddress ?? address ?? "").trim();
+    const locStr = String(officeLocation ?? "").trim();
     const bankStr = bankAccount ? String(bankAccount).trim() : "";
     const ifscStr = ifscCode ? String(ifscCode).trim().toUpperCase() : "";
 
@@ -198,7 +218,9 @@ export async function POST(req: NextRequest) {
       role: resolvedRole,
       employmentType: resolvedEmploymentType,
       ...(resolvedEmploymentType === "intern" ? { stipend: totalSalary } : {}),
-      offerSigned: !shouldSendOffer,
+      ...(addrStr ? { address: addrStr } : {}),
+      ...(locStr ? { officeLocation: locStr } : {}),
+      offerSigned: true,
       dateOfJoining: dojStr,
       doj: dojStr,
       designation: desigStr,
@@ -227,32 +249,15 @@ export async function POST(req: NextRequest) {
       console.warn("Could not sync employee with monthly attendance and payslips:", attErr);
     }
 
-    // 2. Automatically issue & email Official Offer Letter (with Approve & Sign link + Admin digital signature)
-    let offerResult: {
-      offer?: unknown;
-      emailSent: boolean;
-      emailError?: string;
-    } | null = null;
-    if (shouldSendOffer) {
-      try {
-        offerResult = await createAndSendOfferLetterForUser({
-          user: createdUser,
-          adminUser: auth.user,
-          initialPassword: normalizedPassword,
-        });
-      } catch (offerErr) {
-        console.warn("Could not automatically issue offer letter:", offerErr);
-      }
-    }
-
     const { password: _p, ...safeUser } = createdUser;
     return NextResponse.json(
       {
         message: "Employee added successfully.",
+        tempStage: false,
         user: safeUser,
-        offerLetter: offerResult?.offer ?? null,
-        offerEmailSent: offerResult?.emailSent ?? false,
-        offerEmailError: offerResult?.emailError ?? null,
+        offerLetter: null,
+        offerEmailSent: false,
+        offerEmailError: null,
       },
       { status: 201 }
     );

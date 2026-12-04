@@ -1851,6 +1851,10 @@ export async function sendSalaryAdjustmentEmail(
 export async function sendOfferLetterEmail(params: {
   employeeName: string;
   employeeEmail: string;
+  temporaryEmployeeId?: string;
+  refNumber?: string;
+  officeLocation?: string;
+  expiresAt?: string;
   designation?: string;
   department?: string;
   dateOfJoining?: string;
@@ -1866,51 +1870,67 @@ export async function sendOfferLetterEmail(params: {
   pdfBytes?: Uint8Array;
 }): Promise<{ success: boolean; sentTo?: string; error?: string }> {
   const safeName = escapeEmailHtml(params.employeeName);
+  const safeTempId = escapeEmailHtml(params.temporaryEmployeeId || "See attached Offer Letter");
+  const safeRef = escapeEmailHtml(params.refNumber || params.verificationCode);
+  const safeLocation = escapeEmailHtml(params.officeLocation || "Malad West, Mumbai");
   const safeDesig = escapeEmailHtml(params.designation || "Team Member");
   const safeDept = escapeEmailHtml(params.department || "General");
   const safeDoj = escapeEmailHtml(params.dateOfJoining || "As scheduled");
   const safeCode = escapeEmailHtml(params.verificationCode);
+  const safeExpiry = params.expiresAt
+    ? escapeEmailHtml(params.expiresAt.slice(0, 10))
+    : "Within 5 working days";
   const isIntern = params.employmentType === "intern";
   const monthly = Math.round(Number(params.grossSalary) || 0);
   const annual = Math.round(Number(params.annualCtc) || monthly * 12);
 
   const html = buildBrandedEmailShell({
-    headerSubtitle: isIntern ? "Internship Offer Letter" : "Appointment & Offer Letter",
-    badgeText: isIntern ? "INTERNSHIP OFFER" : "OFFER LETTER",
+    headerSubtitle: "NEXGEN CONSUMER ELECTRONIC SERVICES PVT. LTD.",
+    badgeText: isIntern ? "INTERNSHIP OFFER" : "OFFER OF EMPLOYMENT",
     badgeBg: "#FF5800",
     accentBorderColor: "#FF5800",
     bodyHtml: `
       <tr>
         <td style="padding:28px;">
-          <h2 style="margin:0 0 10px 0;font-size:21px;color:#121214;">Welcome to Droxcare, ${safeName}!</h2>
-          <p style="margin:0 0 18px 0;font-size:14px;line-height:1.65;color:#374151;">
-            We are delighted to extend your official <strong>${isIntern ? "Internship Offer Letter" : "Offer Letter"}</strong> for the role of <strong>${safeDesig}</strong> (${safeDept}). Please review the attached Offer Letter PDF, click below (or open the <strong>Sign Up</strong> page in the HRIS Portal), <strong>approve and digitally sign</strong> your acceptance, and press <strong>Done</strong>. Once signed, your <strong>Portal Login Email &amp; Password</strong> will be sent to your email automatically.
+          <h2 style="margin:0 0 10px 0;font-size:21px;color:#121214;">Welcome to NEXGEN, ${safeName}!</h2>
+          <p style="margin:0 0 16px 0;font-size:14px;line-height:1.65;color:#374151;">
+            We are pleased to extend your official <strong>${isIntern ? "Internship Offer Letter" : "Offer of Employment"}</strong> with <strong>NEXGEN CONSUMER ELECTRONIC SERVICES PVT. LTD.</strong> for the position of <strong>${safeDesig}</strong> at our <strong>${safeLocation}</strong> office.
           </p>
+          <div style="background-color:#FFF4EE;border:1px solid #FFAC80;border-radius:12px;padding:14px 18px;margin-bottom:16px;">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#B83D00;">Your Temporary Employee ID (Required for Onboarding)</div>
+            <div style="font-size:20px;font-weight:900;font-family:monospace;color:#121214;margin-top:4px;">${safeTempId}</div>
+            <div style="font-size:12px;color:#7C2D12;margin-top:4px;">
+              Important: Please open the <strong>Onboarding Page</strong>, enter your Temporary Employee ID, review Page 1 (Offer Letter) &amp; Page 2 (Company Rules), and submit your signature within <strong>5 working days</strong> (valid until <strong>${safeExpiry}</strong>). Unsigned offers are automatically deleted.
+            </div>
+          </div>
           <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F8FAFC;border:1px solid #E2E8F0;border-radius:14px;margin-bottom:20px;">
             <tr>
               <td style="padding:16px 20px;">
                 <table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;color:#1F2937;">
-                  <tr><td style="padding:5px 0;color:#6B7280;width:185px;">Position</td><td style="padding:5px 0;font-weight:700;color:#121214;">${safeDesig} (${safeDept})</td></tr>
+                  <tr><td style="padding:5px 0;color:#6B7280;width:185px;">Ref. No.</td><td style="padding:5px 0;font-family:monospace;font-weight:700;">${safeRef}</td></tr>
+                  <tr><td style="padding:5px 0;color:#6B7280;">Position</td><td style="padding:5px 0;font-weight:700;color:#121214;">${safeDesig} (${safeDept})</td></tr>
+                  <tr><td style="padding:5px 0;color:#6B7280;">Office Location</td><td style="padding:5px 0;font-weight:600;">${safeLocation}</td></tr>
                   <tr><td style="padding:5px 0;color:#6B7280;">Date of Joining</td><td style="padding:5px 0;font-weight:600;">${safeDoj}</td></tr>
-                  <tr><td style="padding:5px 0;color:#6B7280;">${isIntern ? "Monthly Stipend" : "Monthly Gross Salary"}</td><td style="padding:5px 0;font-weight:800;color:#047857;">₹${monthly.toLocaleString("en-IN")}</td></tr>
-                  ${!isIntern ? `<tr><td style="padding:5px 0;color:#6B7280;">Annual CTC</td><td style="padding:5px 0;font-weight:800;color:#FF5800;">₹${annual.toLocaleString("en-IN")}</td></tr>` : ""}
-                  <tr><td style="padding:5px 0;color:#6B7280;">Verification Code</td><td style="padding:5px 0;font-family:monospace;font-weight:700;">${safeCode}</td></tr>
+                  <tr><td style="padding:5px 0;color:#6B7280;">${isIntern ? "Monthly Stipend" : "Annual CTC"}</td><td style="padding:5px 0;font-weight:800;color:#FF5800;">₹${(isIntern ? monthly : annual).toLocaleString("en-IN")} ${isIntern ? "/month" : "per annum"}</td></tr>
+                  <tr><td style="padding:5px 0;color:#6B7280;">Probation Period</td><td style="padding:5px 0;font-weight:600;">Six (6) months from Date of Joining</td></tr>
                 </table>
               </td>
             </tr>
           </table>
           <div style="text-align:center;margin:22px 0 14px 0;">
-            <a href="${escapeEmailHtml(params.signUrl)}" style="display:inline-block;background-color:#FF5800;color:#FFFFFF;text-decoration:none;font-size:14px;font-weight:800;padding:14px 28px;border-radius:12px;">
-              Review, Approve &amp; Digitally Sign Offer &rarr;
+            <a href="${escapeEmailHtml(params.signupUrl || params.signUrl)}" style="display:inline-block;background-color:#FF5800;color:#FFFFFF;text-decoration:none;font-size:14px;font-weight:800;padding:14px 28px;border-radius:12px;">
+              Open Onboarding Page &amp; Sign Offer &rarr;
             </a>
           </div>
-          ${params.signupUrl ? `<div style="text-align:center;font-size:12px;color:#4B5563;margin-bottom:8px;">Or sign via Portal Sign Up page: <a href="${escapeEmailHtml(params.signupUrl)}" style="color:#FF5800;font-weight:700;">Open Sign Up &amp; Enter Your Email</a></div>` : ""}
+          <div style="text-align:center;font-size:12px;color:#4B5563;margin-bottom:8px;">
+            Direct Sign Link: <a href="${escapeEmailHtml(params.signUrl)}" style="color:#FF5800;font-weight:700;">Open Direct Signing View</a>
+          </div>
           <div style="text-align:center;font-size:12px;color:#6B7280;">
             Digital Signature Verification: <a href="${escapeEmailHtml(params.verifyUrl)}" style="color:#121214;font-weight:700;">${safeCode}</a>
           </div>
         </td>
       </tr>`,
-    footerSubnote: `Issued by ${escapeEmailHtml(params.adminName || "HR Administration")} • Droxcare HRIS Portal`,
+    footerSubnote: `Issued by ${escapeEmailHtml(params.adminName || "HR Administration")} • NEXGEN CONSUMER ELECTRONIC SERVICES PVT. LTD.`,
   });
 
   const rawEmpEmail = String(params.employeeEmail || "").trim().toLowerCase();

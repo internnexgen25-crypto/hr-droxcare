@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import DroxcareLogo from "@/app/components/DroxcareLogo";
 import { SignaturePad } from "@/app/components/SignaturePad";
+import { COMPANY_RULES_SECTIONS, NEXGEN_ENTITY_NAME } from "@/lib/offerValidity";
 import type { OfferLetterRecord } from "@/lib/types";
 
 export default function OfferSignPage() {
@@ -19,6 +20,11 @@ export default function OfferSignPage() {
   const [approved, setApproved] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitMsg, setSubmitMsg] = useState("");
+  const [activatedCredentials, setActivatedCredentials] = useState<{
+    email: string;
+    password: string;
+    employeeCode: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!token) return;
@@ -71,6 +77,7 @@ export default function OfferSignPage() {
         return;
       }
       if (data.offer) setOffer(data.offer);
+      if (data.activatedCredentials) setActivatedCredentials(data.activatedCredentials);
       setSubmitMsg(data.message || "Offer letter approved and digitally signed!");
     } catch {
       setError("Network error while signing offer letter.");
@@ -134,7 +141,11 @@ export default function OfferSignPage() {
                     {offer.employeeName}
                   </h2>
                   <p className="text-xs text-slate-500">
-                    {offer.employeeEmail} &bull; Code: {offer.employeeCode || "—"}
+                    {offer.employeeEmail} &bull; Temp ID:{" "}
+                    <span className="font-mono font-bold text-[#B83D00]">
+                      {offer.temporaryEmployeeId || offer.employeeCode || "—"}
+                    </span>{" "}
+                    &bull; Ref: {offer.refNumber || offer.verificationCode}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -232,28 +243,50 @@ export default function OfferSignPage() {
                 )}
               </div>
 
-              {/* Admin Digital Signature Stamp */}
+              {/* Company Rules Summary (Page 2 of Offer Document) */}
+              <div className="rounded-2xl border border-slate-200 p-4 bg-white space-y-2.5">
+                <div className="text-xs font-extrabold uppercase tracking-wider text-[#121214]">
+                  {NEXGEN_ENTITY_NAME} &mdash; Page 2: Company Rules &amp; Policies (5 Working Days Validity)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {COMPANY_RULES_SECTIONS.map((rule) => (
+                    <div key={rule.number} className="rounded-xl bg-slate-50 border border-slate-100 p-3 text-xs">
+                      <div className="font-bold text-[#121214]">
+                        {rule.number}. {rule.title}
+                      </div>
+                      <p className="text-slate-600 mt-1 text-[11px] leading-relaxed">{rule.body}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Authorized Signatory Sign & Real Company Stamp */}
               <div className="rounded-2xl border border-slate-200 p-4 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Authorized Employer Digital Signature
+                    For {NEXGEN_ENTITY_NAME}
                   </div>
                   <div className="font-bold text-sm text-[#121214] mt-0.5">
-                    {offer.adminSignatoryName || offer.adminApprovedBy}
+                    {offer.adminSignatoryName || "Krunal Mistry"}
                   </div>
                   <div className="text-xs text-slate-500">
-                    {offer.adminSignatoryTitle || "Authorized HR Signatory"}
-                    {offer.adminSignatureCode ? ` • ID: ${offer.adminSignatureCode}` : ""}
+                    {offer.adminSignatoryTitle || "Authorized Signatory"}
                   </div>
                 </div>
-                {offer.adminSignatureUrl && (
-                  // eslint-disable-next-line @next/next/no-img-element
+                <div className="flex items-center bg-white rounded-xl border border-slate-200 px-3 py-1.5">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    src={offer.adminSignatureUrl}
-                    alt="Employer Digital Signature"
-                    className="h-12 max-w-[180px] object-contain bg-white rounded-xl border border-slate-200 px-3 py-1"
+                    src="/krunal-signature.png"
+                    alt="Krunal Mistry Signature"
+                    className="h-12 w-auto object-contain relative z-10"
                   />
-                )}
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src="/nexgen-stamp.png"
+                    alt="Nexgen Mumbai Official Stamp"
+                    className="h-12 w-12 object-contain -ml-3 opacity-85"
+                  />
+                </div>
               </div>
             </div>
 
@@ -270,7 +303,7 @@ export default function OfferSignPage() {
                       {offer.employeeSignedAt.slice(0, 19).replace("T", " ")} UTC
                     </p>
                     <p className="text-xs text-emerald-800 mt-1 font-medium">
-                      Your Portal Login Email (<strong>{offer.employeeEmail}</strong>) &amp; Password have been emailed to you.
+                      Your Employee Portal account is now active for <strong>{offer.employeeEmail}</strong>.
                     </p>
                   </div>
                   {offer.employeeSignatureDataUrl && (
@@ -285,9 +318,25 @@ export default function OfferSignPage() {
                 {submitMsg && (
                   <p className="text-xs font-semibold text-emerald-800">{submitMsg}</p>
                 )}
-                <p className="text-xs text-emerald-800 bg-white/80 border border-emerald-200 rounded-xl px-3.5 py-2.5">
-                  Your <strong>Portal Login Email ({offer.employeeEmail}) &amp; Password</strong> have been sent to your email address. Use them on the Login page to enter your dashboard.
-                </p>
+                {activatedCredentials && (
+                  <div className="rounded-2xl bg-white border border-emerald-200 p-4 text-xs space-y-1">
+                    <div className="font-bold text-emerald-800 uppercase tracking-wider text-[10px]">
+                      Your Activated Employee Portal Login Credentials
+                    </div>
+                    <div>
+                      <strong>Employee Code:</strong>{" "}
+                      <span className="font-mono font-bold">{activatedCredentials.employeeCode}</span>
+                    </div>
+                    <div>
+                      <strong>Login Email:</strong>{" "}
+                      <span className="font-mono font-bold">{activatedCredentials.email}</span>
+                    </div>
+                    <div>
+                      <strong>Password:</strong>{" "}
+                      <span className="font-mono font-bold text-[#B83D00]">{activatedCredentials.password}</span>
+                    </div>
+                  </div>
+                )}
                 <div className="flex flex-wrap gap-3 pt-1">
                   <a
                     href={`/api/offers/pdf?token=${encodeURIComponent(token)}&download=1`}

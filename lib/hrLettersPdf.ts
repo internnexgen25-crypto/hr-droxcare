@@ -2,6 +2,15 @@ import fs from "fs";
 import path from "path";
 import { PDFDocument, PDFImage, PDFPage, StandardFonts, rgb } from "pdf-lib";
 import { formatDigitalTimestampIst } from "@/lib/digitalSignature";
+import {
+  COMPANY_RULES_SECTIONS,
+  DEFAULT_OFFER_VALIDITY_WORKING_DAYS,
+  DEFAULT_OFFICE_LOCATION,
+  KRUNAL_SIGNATORY_NAME,
+  KRUNAL_SIGNATORY_TITLE,
+  NEXGEN_ENTITY_NAME,
+  resolveOfferExpiryIso,
+} from "@/lib/offerValidity";
 import type { OfferLetterRecord, WarningLetterRecord } from "@/lib/types";
 
 const PAGE_W = 595.28; // A4 portrait
@@ -117,7 +126,8 @@ async function drawOfficialDroxcareLetterhead(
   fonts: { regular: any; bold: any; italic: any },
   verificationCode: string,
   sealHash: string,
-  logoBytes?: Uint8Array | null
+  logoBytes?: Uint8Array | null,
+  footerEntityName?: string
 ) {
   // 1. Center Watermark behind letter content
   const wmBytes = readPublicAssetBytes("droxcare-watermark.png");
@@ -260,11 +270,12 @@ async function drawOfficialDroxcareLetterhead(
   });
 
   // Fine hairline & Entity name right-aligned right above the orange line
-  const entityW = fonts.bold.widthOfTextAtSize(LETTERHEAD_ENTITY_NAME, 9.5);
-  page.drawText(LETTERHEAD_ENTITY_NAME, {
+  const resolvedEntityFooter = pdfSafe(footerEntityName || LETTERHEAD_ENTITY_NAME);
+  const entityW = fonts.bold.widthOfTextAtSize(resolvedEntityFooter, 9);
+  page.drawText(resolvedEntityFooter, {
     x: PAGE_W - MARGIN - entityW,
     y: barH + 9,
-    size: 9.5,
+    size: 9,
     font: fonts.bold,
     color: COLOR_INK,
   });
@@ -436,222 +447,587 @@ async function drawDigitalSignatureCard(
   );
 }
 
+function formatLongOfferDate(isoOrYmd?: string): string {
+  if (!isoOrYmd) return "";
+  const d = new Date(isoOrYmd);
+  if (Number.isNaN(d.getTime())) return String(isoOrYmd);
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  }).format(d);
+}
+
+function drawCompanyRubberStamp(
+  page: PDFPage,
+  fonts: { regular: any; bold: any },
+  centerX: number,
+  centerY: number
+) {
+  const stampColor = rgb(0.16, 0.2, 0.28);
+  page.drawCircle({
+    x: centerX,
+    y: centerY,
+    size: 24,
+    borderColor: stampColor,
+    borderWidth: 1.4,
+    opacity: 0.72,
+  });
+  page.drawCircle({
+    x: centerX,
+    y: centerY,
+    size: 16.5,
+    borderColor: stampColor,
+    borderWidth: 0.7,
+    opacity: 0.68,
+  });
+
+  const topTxt = "NEXGEN";
+  const midTxt = "MUMBAI";
+  const botTxt = "SERVICES P. LTD.";
+  page.drawText(topTxt, {
+    x: centerX - fonts.bold.widthOfTextAtSize(topTxt, 5.2) / 2,
+    y: centerY + 18.2,
+    size: 5.2,
+    font: fonts.bold,
+    color: stampColor,
+    opacity: 0.78,
+  });
+  page.drawText(midTxt, {
+    x: centerX - fonts.bold.widthOfTextAtSize(midTxt, 5.5) / 2,
+    y: centerY - 2,
+    size: 5.5,
+    font: fonts.bold,
+    color: stampColor,
+    opacity: 0.78,
+  });
+  page.drawText(botTxt, {
+    x: centerX - fonts.bold.widthOfTextAtSize(botTxt, 4.3) / 2,
+    y: centerY - 21.5,
+    size: 4.3,
+    font: fonts.bold,
+    color: stampColor,
+    opacity: 0.78,
+  });
+}
+
+function drawRichRuns(
+  page: PDFPage,
+  runs: Array<{ text: string; font: any }>,
+  x: number,
+  startY: number,
+  maxWidth: number,
+  size: number,
+  color = COLOR_INK,
+  lineHeight = 15
+): number {
+  const tokens: Array<{ word: string; font: any }> = [];
+  for (const r of runs) {
+    const clean = pdfSafe(r.text);
+    if (!clean) continue;
+    clean.split(" ").forEach((w) => {
+      if (w) tokens.push({ word: w, font: r.font });
+    });
+  }
+  const spaceW = runs[0]?.font.widthOfTextAtSize(" ", size) || 3;
+  let y = startY;
+  let line: Array<{ word: string; font: any }> = [];
+  let lineW = 0;
+
+  const flush = () => {
+    let cx = x;
+    for (let i = 0; i < line.length; i++) {
+      const tok = line[i];
+      page.drawText(tok.word, { x: cx, y, size, font: tok.font, color });
+      cx += tok.font.widthOfTextAtSize(tok.word, size) + spaceW;
+    }
+    y -= lineHeight;
+    line = [];
+    lineW = 0;
+  };
+
+  for (const tok of tokens) {
+    const ww = tok.font.widthOfTextAtSize(tok.word, size);
+    const added = line.length > 0 ? spaceW + ww : ww;
+    if (line.length > 0 && lineW + added > maxWidth) {
+      flush();
+    }
+    line.push(tok);
+    lineW += line.length > 1 ? spaceW + ww : ww;
+  }
+  if (line.length > 0) flush();
+  return y;
+}
+
 /**
- * Generates an official A4 Offer Letter PDF rendered directly on the Droxcare Letterhead
- * with Nexgen Consumer Electronics Pvt. Ltd. footer & real Digital Signature blocks.
+ * Generates a classic, formal 2-page A4 Offer Letter PDF on the Droxcare Letterhead:
+ * - Page 1: Clean serif corporate Offer Letter matching company stationery (NEXGEN entity shown in footer & sign-off)
+ * - Page 2: Company Rules, Policies & Code of Conduct
  */
 export async function createOfferLetterPdfBytes(
   offer: OfferLetterRecord,
   logoBytes?: Uint8Array | null
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
-  const page = doc.addPage([PAGE_W, PAGE_H]);
-  const regular = await doc.embedFont(StandardFonts.Helvetica);
-  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
-  const italic = await doc.embedFont(StandardFonts.TimesRomanBoldItalic);
+  const page1 = doc.addPage([PAGE_W, PAGE_H]);
+
+  // Letterhead chrome fonts
+  const hdrRegular = await doc.embedFont(StandardFonts.Helvetica);
+  const hdrBold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const hdrItalic = await doc.embedFont(StandardFonts.TimesRomanBoldItalic);
+
+  // Classic executive corporate letter serif fonts (matches company sample)
+  const regular = await doc.embedFont(StandardFonts.TimesRoman);
+  const bold = await doc.embedFont(StandardFonts.TimesRomanBold);
+  const italic = await doc.embedFont(StandardFonts.TimesRomanItalic);
 
   await drawOfficialDroxcareLetterhead(
     doc,
-    page,
-    { regular, bold, italic },
+    page1,
+    { regular: hdrRegular, bold: hdrBold, italic: hdrItalic },
     offer.verificationCode,
     offer.sealHash,
-    logoBytes
+    logoBytes,
+    NEXGEN_ENTITY_NAME
   );
 
   const isSigned = offer.status === "signed" || Boolean(offer.employeeSignedAt);
   const isIntern = offer.employmentType === "intern";
-  let y = PAGE_H - 126;
-  const issueDate = (offer.createdAt || new Date().toISOString()).slice(0, 10);
+  const issueDateDisplay = formatLongOfferDate(offer.createdAt || new Date().toISOString());
+  const expiryDateDisplay = formatLongOfferDate(resolveOfferExpiryIso(offer));
+  const dojDisplay = formatLongOfferDate(offer.dateOfJoining) || offer.dateOfJoining || "As scheduled";
+  const refNo = offer.refNumber || offer.verificationCode;
+  const officeLocation = offer.officeLocation || DEFAULT_OFFICE_LOCATION;
+  const candidateAddr =
+    offer.candidateAddress && offer.candidateAddress !== offer.employeeEmail
+      ? offer.candidateAddress
+      : "";
+  const designation = offer.designation || (isIntern ? "Intern" : "Associate");
+  const validDays = offer.workingDaysValidity || DEFAULT_OFFER_VALIDITY_WORKING_DAYS;
+  const annualCtcAmt = isIntern
+    ? Math.round(Number(offer.stipend ?? offer.grossSalary) || 0) * 12
+    : Math.round(Number(offer.annualCtc) || 0);
+  const monthlyStipend = Math.round(Number(offer.stipend ?? offer.grossSalary) || 0);
 
-  // Ref No & Date row + Status Badge
-  page.drawText(pdfSafe(`Ref: ${offer.verificationCode}`), {
-    x: MARGIN,
+  const lx = MARGIN + 6;
+  const textW = CONTENT_W - 12;
+  let y = PAGE_H - 124;
+
+  // Clean Ref. No. & Date (matches classic letter — no Temporary Employee ID printed on offer letter)
+  const drawLabelValue = (label: string, val: string, gap = 15) => {
+    const lSafe = pdfSafe(label);
+    const vSafe = pdfSafe(val);
+    page1.drawText(lSafe, { x: lx, y, size: 10.8, font: bold, color: COLOR_INK });
+    const lw = bold.widthOfTextAtSize(lSafe, 10.8);
+    page1.drawText(` ${vSafe}`, {
+      x: lx + lw,
+      y,
+      size: 10.8,
+      font: regular,
+      color: COLOR_INK,
+    });
+    y -= gap;
+  };
+
+  drawLabelValue("Ref. No.:", refNo, 15);
+  drawLabelValue("Date:", issueDateDisplay, candidateAddr ? 18 : 24);
+
+  if (candidateAddr) {
+    page1.drawText("To,", { x: lx, y, size: 10.5, font: bold, color: COLOR_INK });
+    y -= 13;
+    page1.drawText(pdfSafe(offer.employeeName), {
+      x: lx,
+      y,
+      size: 10.5,
+      font: bold,
+      color: COLOR_INK,
+    });
+    y -= 13;
+    y = drawWrappedText(
+      page1,
+      candidateAddr,
+      lx,
+      y,
+      textW,
+      { measure: (s) => regular.widthOfTextAtSize(s, 10), ref: regular },
+      10,
+      COLOR_INK,
+      13
+    );
+    y -= 8;
+  }
+
+  page1.drawText(pdfSafe(`Dear ${offer.employeeName},`), {
+    x: lx,
     y,
-    size: 9,
-    font: bold,
-    color: COLOR_INK,
-  });
-  const dateStr = pdfSafe(`Date: ${issueDate}`);
-  page.drawText(dateStr, {
-    x: PAGE_W - MARGIN - regular.widthOfTextAtSize(dateStr, 9),
-    y,
-    size: 9,
+    size: 10.8,
     font: regular,
-    color: COLOR_MUTED,
-  });
-
-  y -= 24;
-  const titleText = isIntern ? "INTERNSHIP OFFER LETTER" : "OFFER OF APPOINTMENT";
-  page.drawText(titleText, {
-    x: MARGIN,
-    y,
-    size: 13.5,
-    font: bold,
     color: COLOR_INK,
   });
-  const pillLabel = isSigned
-    ? "APPROVED & DIGITALLY SIGNED"
-    : isIntern
-    ? "INTERNSHIP OFFER"
-    : "OFFER LETTER";
-  const pillW = bold.widthOfTextAtSize(pillLabel, 7.5) + 18;
-  page.drawRectangle({
-    x: PAGE_W - MARGIN - pillW,
-    y: y - 3,
-    width: pillW,
-    height: 17,
-    color: isSigned ? COLOR_EMERALD : COLOR_ORANGE,
-  });
-  page.drawText(pillLabel, {
-    x: PAGE_W - MARGIN - pillW + 9,
-    y: y + 2,
-    size: 7.5,
-    font: bold,
-    color: COLOR_WHITE,
-  });
-
-  y -= 22;
-  page.drawText(pdfSafe(`To: ${offer.employeeName}`), {
-    x: MARGIN,
-    y,
-    size: 11,
-    font: bold,
-    color: COLOR_INK,
-  });
-  y -= 14;
-  page.drawText(
-    pdfSafe(`Email: ${offer.employeeEmail}  |  ${isIntern ? "Intern" : "Employee"} Code: ${offer.employeeCode || "Pending"}`),
-    { x: MARGIN, y, size: 9, font: regular, color: COLOR_MUTED }
-  );
-
   y -= 20;
-  const intro = isIntern
-    ? `Dear ${offer.employeeName},\n\nWe are pleased to offer you an Internship with ${LETTERHEAD_ENTITY_NAME} (Droxcare) as ${
-        offer.designation || "Intern"
-      }${offer.department ? ` in the ${offer.department} Department` : ""}, commencing ${
-        offer.dateOfJoining || "on your joining date"
-      }. Your monthly stipend and internship terms are outlined below.`
-    : `Dear ${offer.employeeName},\n\nWe are delighted to extend this formal Offer of Appointment with ${LETTERHEAD_ENTITY_NAME} (Droxcare) for the role of ${
-        offer.designation || "Associate"
-      }${offer.department ? ` in the ${offer.department} Department` : ""}, effective ${
-        offer.dateOfJoining || "from your date of joining"
-      }. Your compensation package and standard employment terms are set out below.`;
 
-  y = drawWrappedText(
-    page,
-    intro,
-    MARGIN,
+  y = drawRichRuns(
+    page1,
+    [
+      {
+        text: isIntern
+          ? "With reference to your interview, we are pleased to offer you the internship position of"
+          : "With reference to your interview, we are pleased to offer you the position of",
+        font: regular,
+      },
+      { text: designation, font: bold },
+      { text: `at our ${officeLocation} office.`, font: regular },
+    ],
+    lx,
     y,
-    CONTENT_W,
-    { measure: (s) => regular.widthOfTextAtSize(s, 9.5), ref: regular },
-    9.5,
-    COLOR_SLATE,
-    13.5
+    textW,
+    10.8,
+    COLOR_INK,
+    15
   );
 
-  // Compensation / Stipend Breakdown Table
-  y -= 8;
-  const rows: Array<[string, number]> = isIntern
-    ? [
-        ["Monthly Stipend", offer.stipend ?? offer.grossSalary],
-        ["Other Allowances / Deductions Split", 0],
-        ["Annualized Stipend (12 Months)", (offer.stipend ?? offer.grossSalary) * 12],
-      ]
-    : [
-        ["Basic Salary", offer.basicSalary],
-        ["House Rent Allowance (HRA)", offer.hra],
-        ["Other Allowances", offer.otherAllowances],
-        ["Total Monthly Gross Salary", offer.grossSalary],
-        ["Annual Cost to Company (Annual CTC)", offer.annualCtc],
-      ];
-
-  const tableTop = y;
-  const tableH = isIntern ? 86 : 122;
-  page.drawRectangle({
-    x: MARGIN,
-    y: tableTop - tableH,
-    width: CONTENT_W,
-    height: tableH,
-    color: COLOR_SOFT_BG,
-    borderColor: COLOR_BORDER,
-    borderWidth: 0.9,
-  });
-  page.drawRectangle({
-    x: MARGIN,
-    y: tableTop - 22,
-    width: CONTENT_W,
-    height: 22,
+  y -= 10;
+  page1.drawText("Your employment will be subject to the following terms:", {
+    x: lx,
+    y,
+    size: 10.8,
+    font: regular,
     color: COLOR_INK,
   });
-  page.drawText(isIntern ? "INTERNSHIP STIPEND SCHEDULE" : "COMPENSATION SCHEDULE", {
-    x: MARGIN + 12,
-    y: tableTop - 15,
-    size: 8.5,
-    font: bold,
-    color: COLOR_WHITE,
-  });
+  y -= 18;
 
-  let ry = tableTop - 39;
-  rows.forEach(([label, amt], idx) => {
-    const isTotal = isIntern ? idx === 0 || idx === 2 : idx >= 3;
-    const f = isTotal ? bold : regular;
-    const col = idx === rows.length - 1 ? COLOR_ORANGE : isTotal ? COLOR_INK : COLOR_SLATE;
-    page.drawText(pdfSafe(label), { x: MARGIN + 12, y: ry, size: 9.2, font: f, color: col });
-    const valText = pdfSafe(`INR ${Math.round(Number(amt) || 0).toLocaleString("en-IN")}`);
-    const valW = f.widthOfTextAtSize(valText, 9.2);
-    page.drawText(valText, { x: PAGE_W - MARGIN - 12 - valW, y: ry, size: 9.2, font: f, color: col });
-    ry -= 18.5;
-  });
+  // Classic Numbered Terms List (no Temp ID printed on offer letter)
+  const listItems: Array<{ num: string; label: string; value: string }> = [
+    {
+      num: "1.",
+      label: "Designation:",
+      value: designation + (offer.department ? ` (${offer.department})` : ""),
+    },
+    {
+      num: "2.",
+      label: "Date of Joining:",
+      value: dojDisplay,
+    },
+    isIntern
+      ? {
+          num: "3.",
+          label: "Monthly Stipend:",
+          value: `Rs.${monthlyStipend.toLocaleString("en-IN")}/- per month`,
+        }
+      : {
+          num: "3.",
+          label: "Annual CTC:",
+          value: `Rs.${annualCtcAmt.toLocaleString("en-IN")}/-`,
+        },
+    {
+      num: "4.",
+      label: "Probation Period:",
+      value: "Six months from the date of joining.",
+    },
+    {
+      num: "5.",
+      label: "Terms:",
+      value:
+        "Your employment will be governed by the company's policies (attached on Page 2) and terms mentioned in the appointment letter.",
+    },
+    {
+      num: "6.",
+      label: "Offer Validity:",
+      value: `This offer is valid for ${validDays} working days from the date of issuance (until ${expiryDateDisplay}).`,
+    },
+  ];
 
-  y = tableTop - tableH - 18;
-  const terms =
-    "Terms of Appointment: Employment is governed by Droxcare HR policies regarding attendance, leave, confidentiality, data security, and professional conduct published in the HRIS Portal. Please review, approve, and digitally sign this Offer Letter online to confirm your acceptance.";
+  const numX = lx + 18;
+  const itemTextX = lx + 36;
+  const itemMaxW = textW - 38;
+  for (const item of listItems) {
+    page1.drawText(item.num, { x: numX, y, size: 10.6, font: bold, color: COLOR_INK });
+    y = drawRichRuns(
+      page1,
+      [
+        { text: item.label, font: bold },
+        { text: item.value, font: regular },
+      ],
+      itemTextX,
+      y,
+      itemMaxW,
+      10.6,
+      COLOR_INK,
+      14.5
+    );
+    y -= 2;
+  }
+
+  y -= 10;
   y = drawWrappedText(
-    page,
-    terms,
-    MARGIN,
+    page1,
+    "Kindly sign and return a duplicate copy of this letter as confirmation of your acceptance.",
+    lx,
     y,
-    CONTENT_W,
-    { measure: (s) => regular.widthOfTextAtSize(s, 9), ref: regular },
-    9,
-    COLOR_SLATE,
+    textW,
+    { measure: (s) => regular.widthOfTextAtSize(s, 10.6), ref: regular },
+    10.6,
+    COLOR_INK,
+    14.5
+  );
+  y -= 6;
+  y = drawWrappedText(
+    page1,
+    "We welcome you to our organization and wish you a successful career with us.",
+    lx,
+    y,
+    textW,
+    { measure: (s) => regular.widthOfTextAtSize(s, 10.6), ref: regular },
+    10.6,
+    COLOR_INK,
+    14.5
+  );
+
+  // Authorized Signatory Block — real Krunal signature + real Nexgen Mumbai stamp (Offer Letter only)
+  y = Math.min(y - 20, 270);
+  page1.drawText(pdfSafe(`For ${NEXGEN_ENTITY_NAME}`), {
+    x: lx,
+    y,
+    size: 10.8,
+    font: bold,
+    color: COLOR_INK,
+  });
+
+  const stampCenterY = y - 33;
+  const realKrunalSigBytes = readPublicAssetBytes("krunal-signature.png");
+  const realStampBytes = readPublicAssetBytes("nexgen-stamp.png");
+
+  let sigDrawn = false;
+  if (realKrunalSigBytes) {
+    try {
+      const krunalImg = await doc.embedPng(realKrunalSigBytes);
+      const dims = krunalImg.scaleToFit(70, 50);
+      page1.drawImage(krunalImg, {
+        x: lx,
+        y: stampCenterY - dims.height / 2,
+        width: dims.width,
+        height: dims.height,
+      });
+      sigDrawn = true;
+    } catch {
+      // Fallback below
+    }
+  }
+  if (!sigDrawn) {
+    const adminSigImg = await embedSignatureImage(doc, offer.adminSignatureUrl);
+    if (adminSigImg) {
+      const dims = adminSigImg.scaleToFit(120, 36);
+      page1.drawImage(adminSigImg, {
+        x: lx,
+        y: stampCenterY - dims.height / 2,
+        width: dims.width,
+        height: dims.height,
+      });
+    } else {
+      page1.drawText(pdfSafe(offer.adminSignatoryName || KRUNAL_SIGNATORY_NAME), {
+        x: lx,
+        y: stampCenterY - 4,
+        size: 13,
+        font: hdrItalic,
+        color: COLOR_INK,
+      });
+    }
+  }
+
+  let stampDrawn = false;
+  if (realStampBytes) {
+    try {
+      const stampImg = await doc.embedPng(realStampBytes);
+      const sDims = stampImg.scaleToFit(54, 54);
+      page1.drawImage(stampImg, {
+        x: lx + 28,
+        y: stampCenterY - sDims.height / 2 + 2,
+        width: sDims.width,
+        height: sDims.height,
+      });
+      stampDrawn = true;
+    } catch {
+      // Fallback below
+    }
+  }
+  if (!stampDrawn) {
+    drawCompanyRubberStamp(page1, { regular: hdrRegular, bold: hdrBold }, lx + 72, stampCenterY);
+  }
+
+  y -= 68;
+  page1.drawText(pdfSafe(offer.adminSignatoryName || KRUNAL_SIGNATORY_NAME), {
+    x: lx,
+    y,
+    size: 10.8,
+    font: bold,
+    color: COLOR_INK,
+  });
+  y -= 13;
+  page1.drawText(pdfSafe(offer.adminSignatoryTitle || KRUNAL_SIGNATORY_TITLE), {
+    x: lx,
+    y,
+    size: 10.4,
+    font: italic,
+    color: COLOR_INK,
+  });
+
+  // Candidate Acceptance Block (exact classic layout matching company sample)
+  y -= 28;
+  page1.drawText("Candidate Acceptance", {
+    x: lx,
+    y,
+    size: 10.8,
+    font: bold,
+    color: COLOR_INK,
+  });
+
+  if (isSigned) {
+    const empSigImg = await embedSignatureImage(doc, offer.employeeSignatureDataUrl);
+    if (empSigImg) {
+      const dims = empSigImg.scaleToFit(140, 26);
+      page1.drawImage(empSigImg, {
+        x: lx + 64,
+        y: y - 28,
+        width: dims.width,
+        height: dims.height,
+      });
+    }
+    y -= 28;
+    page1.drawText("Signature: __________________________", {
+      x: lx,
+      y,
+      size: 10.5,
+      font: regular,
+      color: COLOR_INK,
+    });
+    page1.drawText(
+      pdfSafe(`(${offer.employeeSignatureName || offer.employeeName})`),
+      { x: lx + 215, y, size: 9.5, font: italic, color: COLOR_SLATE }
+    );
+    y -= 16;
+    page1.drawText(
+      pdfSafe(`Date: ${formatDigitalTimestampIst(offer.employeeSignedAt)}`),
+      { x: lx, y, size: 10.5, font: regular, color: COLOR_INK }
+    );
+  } else {
+    y -= 22;
+    page1.drawText("Signature: ___________________________", {
+      x: lx,
+      y,
+      size: 10.5,
+      font: regular,
+      color: COLOR_INK,
+    });
+    y -= 15;
+    page1.drawText("Date: _______________________________", {
+      x: lx,
+      y,
+      size: 10.5,
+      font: regular,
+      color: COLOR_INK,
+    });
+  }
+
+  // =====================================================================
+  // PAGE 2: COMPANY RULES, POLICIES & CODE OF CONDUCT
+  // (Classic serif matching Page 1; Nexgen name in footer only)
+  // =====================================================================
+  const page2 = doc.addPage([PAGE_W, PAGE_H]);
+  await drawOfficialDroxcareLetterhead(
+    doc,
+    page2,
+    { regular: hdrRegular, bold: hdrBold, italic: hdrItalic },
+    offer.verificationCode,
+    offer.sealHash,
+    logoBytes,
+    NEXGEN_ENTITY_NAME
+  );
+
+  let y2 = PAGE_H - 126;
+  const rulesTitle = "COMPANY RULES, EMPLOYMENT POLICIES & CODE OF CONDUCT";
+  page2.drawText(rulesTitle, {
+    x: lx,
+    y: y2,
+    size: 11.5,
+    font: bold,
+    color: COLOR_INK,
+  });
+  page2.drawLine({
+    start: { x: lx, y: y2 - 4 },
+    end: { x: lx + bold.widthOfTextAtSize(rulesTitle, 11.5), y: y2 - 4 },
+    thickness: 0.8,
+    color: COLOR_INK,
+  });
+
+  y2 -= 18;
+  page2.drawText(
+    pdfSafe(`Ref. No.: ${refNo}   |   Date: ${issueDateDisplay}`),
+    { x: lx, y: y2, size: 9.5, font: regular, color: COLOR_SLATE }
+  );
+
+  y2 -= 24;
+  for (const rule of COMPANY_RULES_SECTIONS) {
+    page2.drawText(pdfSafe(`${rule.number}.  ${rule.title}`), {
+      x: lx,
+      y: y2,
+      size: 10.5,
+      font: bold,
+      color: COLOR_INK,
+    });
+    y2 -= 15;
+    y2 = drawWrappedText(
+      page2,
+      rule.body,
+      lx + 16,
+      y2,
+      textW - 18,
+      { measure: (s) => regular.widthOfTextAtSize(s, 10), ref: regular },
+      10,
+      COLOR_INK,
+      14
+    );
+    y2 -= 12;
+  }
+
+  y2 = Math.min(y2 - 8, 136);
+  page2.drawLine({
+    start: { x: lx, y: y2 + 10 },
+    end: { x: PAGE_W - MARGIN - 6, y: y2 + 10 },
+    thickness: 0.6,
+    color: COLOR_BORDER,
+  });
+  page2.drawText("Candidate Declaration & Rules Acceptance", {
+    x: lx,
+    y: y2 - 4,
+    size: 10.5,
+    font: bold,
+    color: COLOR_INK,
+  });
+  y2 -= 19;
+  y2 = drawWrappedText(
+    page2,
+    isSigned
+      ? `I have read and accepted the Company Rules & Code of Conduct above. Digitally signed by ${offer.employeeSignatureName || offer.employeeName} on ${formatDigitalTimestampIst(offer.employeeSignedAt)}.`
+      : "I hereby confirm that I have read, understood, and agree to abide by the above Company Rules & Policies.",
+    lx,
+    y2,
+    textW,
+    { measure: (s) => italic.widthOfTextAtSize(s, 9.8), ref: italic },
+    9.8,
+    COLOR_INK,
     13
   );
-
-  // Dual Real Digital Signature Cards
-  const cardTop = Math.min(y - 10, 212);
-  const cardH = 122;
-  const boxW = (CONTENT_W - 14) / 2;
-
-  await drawDigitalSignatureCard(doc, page, { regular, bold, italic }, {
-    x: MARGIN,
-    topY: cardTop,
-    width: boxW,
-    height: cardH,
-    headerLabel: "EMPLOYER DIGITAL SIGNATURE",
-    isVerifiedSigned: true,
-    signatoryName: offer.adminSignatoryName || offer.adminApprovedBy || "HR Administrator",
-    signatoryTitle: offer.adminSignatoryTitle || "Authorized Signatory",
-    signatureUrl: offer.adminSignatureUrl,
-    certId: offer.adminSignatureCode || offer.verificationCode,
-    signedAtIso: offer.adminApprovedAt || offer.createdAt,
-  });
-
-  await drawDigitalSignatureCard(doc, page, { regular, bold, italic }, {
-    x: MARGIN + boxW + 14,
-    topY: cardTop,
-    width: boxW,
-    height: cardH,
-    headerLabel: "CANDIDATE ACCEPTANCE",
-    isVerifiedSigned: isSigned,
-    signatoryName: offer.employeeSignatureName || offer.employeeName,
-    signatoryTitle: "Candidate / Employee",
-    signatureUrl: offer.employeeSignatureDataUrl,
-    certId: offer.verificationCode,
-    signedAtIso: offer.employeeSignedAt,
-    pendingText: "Pending Candidate Approval & Sign",
-  });
+  if (!isSigned) {
+    y2 -= 10;
+    page2.drawText("Signature: ___________________________          Date: ______________________", {
+      x: lx,
+      y: y2,
+      size: 10,
+      font: regular,
+      color: COLOR_INK,
+    });
+  }
 
   return await doc.save();
 }

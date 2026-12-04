@@ -22,6 +22,9 @@ export interface User {
   ifscCode?: string;
   employeeCode?: string;
   empCode?: string;
+  temporaryEmployeeId?: string;
+  address?: string;
+  officeLocation?: string;
   basicSalary?: number;
   basic?: number;
   hra?: number;
@@ -229,9 +232,14 @@ export type OfferLetterStatus = "pending_signature" | "signed" | "approved" | "r
 
 export interface OfferLetterRecord {
   id?: string;
-  userId: string;
+  userId?: string;
+  isPendingCandidate?: boolean;
+  temporaryEmployeeId?: string;
+  refNumber?: string;
   employeeName: string;
   employeeEmail: string;
+  candidateAddress?: string;
+  officeLocation?: string;
   employeeCode?: string;
   designation?: string;
   department?: string;
@@ -243,6 +251,13 @@ export interface OfferLetterRecord {
   otherAllowances: number;
   grossSalary: number;
   annualCtc: number;
+  probationMonths?: number;
+  workingDaysValidity?: number;
+  expiresAt?: string;
+  pendingRole?: "employee" | "admin";
+  pendingTotalLeaves?: number;
+  pendingBankAccount?: string;
+  pendingIfscCode?: string;
   status: OfferLetterStatus;
   verificationCode: string;
   sealHash: string;

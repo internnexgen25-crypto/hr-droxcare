@@ -17,6 +17,7 @@ import { InstallAppButton } from "@/app/components/PwaInstallControl";
 import { ChangePasswordCard } from "@/app/components/ChangePasswordCard";
 import { AdminSignatureCard } from "@/app/components/AdminSignatureCard";
 import { EmployeeDocumentsAndLettersPanel } from "@/app/components/EmployeeDocumentsAndLettersPanel";
+import { OfferLettersManagementPanel } from "@/app/components/OfferLettersManagementPanel";
 import BiometricSyncPanel from "@/app/components/BiometricSyncPanel";
 import {
   DOCUMENT_TYPE_LABELS,
@@ -39,13 +40,14 @@ import { getNextAutoPayslipScheduleLabel } from "@/lib/payslipScheduleUtils";
 import { formatHolidayDateDisplay } from "@/lib/holidayScheduleUtils";
 import { hasEmployeeLeftBeforeMonth } from "@/lib/exEmployeeUtils";
 import { computeDefaultResignationTransition, formatResignationDateDisplay, previousDayYmd } from "@/lib/resignationUtils";
+import { isKrunalOfferAdmin } from "@/lib/offerValidity";
 import {
   computeAdjustedSalaryPackage,
   computePercentageOrFixedAmount,
   type AdjustmentMode,
 } from "@/lib/salaryAdjustment";
 
-type Tab = "dashboard" | "employees" | "ex-employees" | "payslip" | "attendance" | "leaves" | "wfh" | "resignations" | "policies" | "logs" | "history" | "add-employee" | "profile";
+type Tab = "dashboard" | "employees" | "ex-employees" | "payslip" | "attendance" | "leaves" | "wfh" | "resignations" | "policies" | "logs" | "history" | "add-employee" | "offers" | "profile";
 type EditableDayStatus = "present" | "absent" | "leave" | "wfh" | "halfday";
 type LeaveType = "SL" | "PL" | "CL";
 
@@ -473,6 +475,8 @@ export default function AdminPage() {
     employmentType: "employee" as EmploymentType,
     designation: "",
     department: "Nexgen",
+    officeLocation: "Malad West, Mumbai",
+    address: "",
     dateOfJoining: new Date().toISOString().split("T")[0],
     basicSalary: 0,
     hra: 0,
@@ -486,7 +490,6 @@ export default function AdminPage() {
   const [isSubmittingNewEmp, setIsSubmittingNewEmp] = useState(false);
   const [addEmpError, setAddEmpError] = useState("");
   const [addEmpSuccess, setAddEmpSuccess] = useState<any>(null);
-  const [sendOfferOnAdd, setSendOfferOnAdd] = useState(true);
   const [newEmpDocsList, setNewEmpDocsList] = useState<
     Array<{
       uid: string;
@@ -507,8 +510,6 @@ export default function AdminPage() {
     setAddEmpError("");
     setAddEmpSuccess(null);
     setAutoGenerateCode(!emp.employeeCode);
-    // Existing attendance employees are already working — Offer Letter not needed by default
-    setSendOfferOnAdd(false);
     setNewEmpForm((prev) => ({
       ...prev,
       name: emp.name,
@@ -516,6 +517,8 @@ export default function AdminPage() {
       role: "employee",
       employmentType: "employee",
       department: "Nexgen",
+      officeLocation: "Malad West, Mumbai",
+      address: "",
       totalLeaves: policies?.annualLeaves ?? 22,
       dateOfJoining: new Date().toISOString().split("T")[0],
       basicSalary: 0,
@@ -552,8 +555,7 @@ export default function AdminPage() {
       setAddEmpError("Please enter employee email.");
       return;
     }
-    const requiresManualPassword = newEmpForm.role === "admin" || !sendOfferOnAdd;
-    if (requiresManualPassword && !newEmpForm.password.trim()) {
+    if (!newEmpForm.password.trim()) {
       setAddEmpError("Please enter account password.");
       return;
     }
@@ -573,7 +575,7 @@ export default function AdminPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...newEmpForm,
-          password: newEmpForm.password.trim() || (sendOfferOnAdd ? "AUTO" : ""),
+          password: newEmpForm.password.trim(),
           employeeCode: effectiveCode,
           employmentType: newEmpForm.role === "admin" ? "employee" : newEmpForm.employmentType,
           stipend: isIntern ? Number(newEmpForm.stipend) || 0 : 0,
@@ -581,9 +583,11 @@ export default function AdminPage() {
           hra: isIntern ? 0 : Number(newEmpForm.hra) || 0,
           otherAllowances: isIntern ? 0 : Number(newEmpForm.otherAllowances) || 0,
           salary: gross,
+          officeLocation: newEmpForm.officeLocation,
+          candidateAddress: newEmpForm.address,
           totalLeaves: Number(newEmpForm.totalLeaves) || (policies?.annualLeaves ?? 22),
-          sendOfferLetter: sendOfferOnAdd,
-          isExistingEmployee: !sendOfferOnAdd,
+          sendOfferLetter: false,
+          isExistingEmployee: true,
         }),
       });
       const data = await res.json();
@@ -623,9 +627,6 @@ export default function AdminPage() {
 
       setAddEmpSuccess({
         ...data.user,
-        offerLetter: data.offerLetter,
-        offerEmailSent: data.offerEmailSent,
-        offerEmailError: data.offerEmailError,
         docsUploadedCount,
         docsError: docErrors.join("; "),
       });
@@ -1865,6 +1866,8 @@ export default function AdminPage() {
       employmentType: isRejoinIntern ? "intern" : "employee",
       designation: exEmp.designation || "",
       department: exEmp.department || "Nexgen",
+      officeLocation: exEmp.officeLocation || "Malad West, Mumbai",
+      address: exEmp.address || "",
       dateOfJoining: new Date().toISOString().split("T")[0],
       basicSalary: isRejoinIntern ? stipendVal : sal.basic,
       hra: isRejoinIntern ? 0 : sal.hra,
@@ -2398,6 +2401,15 @@ export default function AdminPage() {
     { id: "logs", label: "Audit Logs", icon: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" },
     { id: "history", label: "Year History", icon: "M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" },
     { id: "add-employee", label: "Add Employee", badge: unconfiguredEmployees.length, icon: "M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z" },
+    ...(isKrunalOfferAdmin(currentUser)
+      ? [
+          {
+            id: "offers" as Tab,
+            label: "Offer Letters",
+            icon: "M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z",
+          },
+        ]
+      : []),
     { id: "profile", label: "Profile Settings", icon: "M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" },
   ];
 
@@ -7736,44 +7748,10 @@ export default function AdminPage() {
                     <div className="flex-1">
                       <h3 className="text-lg font-bold text-emerald-800">Employee Added Successfully!</h3>
                       <p className="text-sm text-emerald-700 mt-1">
-                        <strong>{addEmpSuccess.name}</strong> has been saved to the database with Employee Code <strong>{addEmpSuccess.employeeCode || "—"}</strong>.
+                        <strong>{addEmpSuccess.name}</strong> has been saved to the database with Employee Code{" "}
+                        <strong>{addEmpSuccess.employeeCode || "—"}</strong>.
                         Their salary breakdown and bank details are connected and ready for automated payslip generation.
                       </p>
-                      {addEmpSuccess.offerLetter && (
-                        <div className="mt-2.5 rounded-xl bg-white/90 border border-emerald-200 px-3.5 py-2.5 text-xs text-slate-700 space-y-1.5">
-                          <div>
-                            {addEmpSuccess.offerEmailSent ? (
-                              <span className="font-bold text-emerald-700">
-                                ✓ Official Offer Letter ({addEmpSuccess.offerLetter.verificationCode}) automatically emailed to {addEmpSuccess.email} with Approve &amp; Sign link!
-                              </span>
-                            ) : (
-                              <span className="font-semibold text-amber-700">
-                                Offer Letter created ({addEmpSuccess.offerLetter.verificationCode}), but email delivery failed: {addEmpSuccess.offerEmailError || "SMTP error"}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex flex-wrap gap-2">
-                            {addEmpSuccess.offerLetter.id && (
-                              <a
-                                href={`/api/offers/pdf?offerId=${encodeURIComponent(addEmpSuccess.offerLetter.id)}&download=1`}
-                                className="px-2.5 py-1 rounded-lg bg-[#121214] hover:bg-[#FF5800] text-white font-bold"
-                              >
-                                Download Offer PDF
-                              </a>
-                            )}
-                            {addEmpSuccess.offerLetter.signToken && (
-                              <a
-                                href={`/offer/${encodeURIComponent(addEmpSuccess.offerLetter.signToken)}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="px-2.5 py-1 rounded-lg bg-[#FFF4EE] border border-[#FFAC80] text-[#B83D00] font-bold"
-                              >
-                                Open Approve &amp; Sign Page ↗
-                              </a>
-                            )}
-                          </div>
-                        </div>
-                      )}
                       {addEmpSuccess.docsUploadedCount > 0 && (
                         <p className="text-xs font-semibold text-emerald-700 mt-2">
                           ✓ {addEmpSuccess.docsUploadedCount} KYC document(s) stored in portal.
@@ -7803,7 +7781,6 @@ export default function AdminPage() {
                             setNewEmpDocsList([]);
                             setNewEmpDocTitle("");
                             setAutoGenerateCode(true);
-                            setSendOfferOnAdd(true);
                             setNewEmpForm({
                               name: "",
                               employeeCode: "",
@@ -7813,6 +7790,8 @@ export default function AdminPage() {
                               employmentType: "employee",
                               designation: "",
                               department: "Nexgen",
+                              officeLocation: "Malad West, Mumbai",
+                              address: "",
                               dateOfJoining: new Date().toISOString().split("T")[0],
                               basicSalary: 0,
                               hra: 0,
@@ -7969,21 +7948,12 @@ export default function AdminPage() {
 
                     <div>
                       <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                        Password{" "}
-                        {newEmpForm.role === "admin" || !sendOfferOnAdd ? (
-                          <span className="text-red-500">*</span>
-                        ) : (
-                          <span className="text-gray-400 font-normal">(auto-emailed on Offer sign if blank)</span>
-                        )}
+                        Password <span className="text-red-500">*</span>
                       </label>
                       <input
                         type="text"
-                        required={newEmpForm.role === "admin" || !sendOfferOnAdd}
-                        placeholder={
-                          newEmpForm.role === "employee" && sendOfferOnAdd
-                            ? "Optional (auto-generated on Offer sign)"
-                            : "Set account password"
-                        }
+                        required
+                        placeholder="Set account password"
                         value={newEmpForm.password}
                         onChange={(e) => setNewEmpForm({ ...newEmpForm, password: e.target.value })}
                         className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
@@ -8050,6 +8020,32 @@ export default function AdminPage() {
                         min="0"
                         value={newEmpForm.totalLeaves}
                         onChange={(e) => setNewEmpForm({ ...newEmpForm, totalLeaves: Number(e.target.value) })}
+                        className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                        Office Location (for Offer Letter)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Malad West, Mumbai"
+                        value={newEmpForm.officeLocation}
+                        onChange={(e) => setNewEmpForm({ ...newEmpForm, officeLocation: e.target.value })}
+                        className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2 lg:col-span-3">
+                      <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                        Candidate Residential Address (for Offer Letter)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Flat 402, Sai Krupa Residency, Mumbai 400064"
+                        value={newEmpForm.address}
+                        onChange={(e) => setNewEmpForm({ ...newEmpForm, address: e.target.value })}
                         className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
                       />
                     </div>
@@ -8340,35 +8336,6 @@ export default function AdminPage() {
                       </div>
                     )}
                   </div>
-
-                  {newEmpForm.role === "employee" && (
-                    <div className="space-y-2.5">
-                      <label className="flex items-start gap-2.5 rounded-xl bg-[#FFF4EE]/70 border border-[#FFAC80]/60 p-3.5 text-xs text-[#121214] cursor-pointer">
-                        <input
-                          type="radio"
-                          name="offerOnboardingMode"
-                          checked={sendOfferOnAdd}
-                          onChange={() => setSendOfferOnAdd(true)}
-                          className="mt-0.5 text-[#FF5800] focus:ring-[#FF5800]"
-                        />
-                        <span>
-                          <strong>New Hire — Send Offer Letter (Recommended):</strong> Emails the Offer Letter on official Droxcare Letterhead. The employee signs it on <code>/signup</code> (or the email link) and clicks <strong>Done</strong> to automatically receive their Portal Login Email &amp; Password.
-                        </span>
-                      </label>
-                      <label className="flex items-start gap-2.5 rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-700 cursor-pointer">
-                        <input
-                          type="radio"
-                          name="offerOnboardingMode"
-                          checked={!sendOfferOnAdd}
-                          onChange={() => setSendOfferOnAdd(false)}
-                          className="mt-0.5 text-[#FF5800] focus:ring-[#FF5800]"
-                        />
-                        <span>
-                          <strong>Already Existing Employee — Offer Letter Not Needed:</strong> Skips the Offer Letter and activates their portal password immediately.
-                        </span>
-                      </label>
-                    </div>
-                  )}
                 </div>
 
                 {/* Submit Action */}
@@ -8381,7 +8348,6 @@ export default function AdminPage() {
                       setNewEmpDocsList([]);
                       setNewEmpDocTitle("");
                       setAutoGenerateCode(true);
-                      setSendOfferOnAdd(true);
                       setNewEmpForm({
                         name: "",
                         employeeCode: "",
@@ -8391,6 +8357,8 @@ export default function AdminPage() {
                         employmentType: "employee",
                         designation: "",
                         department: "Nexgen",
+                        officeLocation: "Malad West, Mumbai",
+                        address: "",
                         dateOfJoining: new Date().toISOString().split("T")[0],
                         basicSalary: 0,
                         hra: 0,
@@ -8428,6 +8396,11 @@ export default function AdminPage() {
             </div>
           );
         })()}
+
+        {/* ── Separate Offer Letters Feature Tab (Krunal Only) ───────────────────────── */}
+        {activeTab === "offers" && isKrunalOfferAdmin(currentUser) && (
+          <OfferLettersManagementPanel onChanged={fetchEmployees} />
+        )}
 
         {/* ── Admin Profile Settings Tab ──────────────────────────────────── */}
         {activeTab === "profile" && (

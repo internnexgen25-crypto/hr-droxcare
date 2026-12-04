@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCollection, getDoc } from "@/lib/localdb";
 import { requireAuth } from "@/lib/authServer";
 import { createOfferLetterPdfBytes } from "@/lib/hrLettersPdf";
+import { purgeExpiredOffers } from "@/lib/offerLetterService";
+import { isOfferExpired } from "@/lib/offerValidity";
 import type { OfferLetterRecord } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -15,12 +17,12 @@ export async function GET(req: NextRequest) {
 
     let offer: OfferLetterRecord | null = null;
     if (token) {
-      const offers = await getCollection<OfferLetterRecord>("offerLetters");
+      const offers = await getCollection<OfferLetterRecord>("offerLetters", undefined, true);
       offer = offers.find((o) => o.signToken === token) ?? null;
     } else if (offerId) {
       const auth = await requireAuth(req);
       if (auth.error) return auth.error;
-      offer = await getDoc<OfferLetterRecord>("offerLetters", offerId);
+      offer = await getDoc<OfferLetterRecord>("offerLetters", offerId, true);
       if (offer && auth.user.role !== "admin" && offer.userId !== auth.user.id) {
         return NextResponse.json({ error: "Forbidden." }, { status: 403 });
       }
@@ -30,6 +32,13 @@ export async function GET(req: NextRequest) {
 
     if (!offer) {
       return NextResponse.json({ error: "Offer letter not found." }, { status: 404 });
+    }
+    if (isOfferExpired(offer)) {
+      await purgeExpiredOffers();
+      return NextResponse.json(
+        { error: "Offer letter expired after 5 working days and was deleted." },
+        { status: 410 }
+      );
     }
 
     const pdfBytes = await createOfferLetterPdfBytes(offer);
