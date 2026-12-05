@@ -880,7 +880,7 @@ export default function AdminPage() {
   const fetchEmployees = useCallback(async () => {
     setLoadingEmployees(true);
     try {
-      const res = await fetch("/api/users");
+      const res = await fetch("/api/users", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       setEmployees(data.users || []);
@@ -932,7 +932,7 @@ export default function AdminPage() {
   const fetchLeaves = useCallback(async () => {
     setLoadingLeaves(true);
     try {
-      const res = await fetch("/api/leaves");
+      const res = await fetch("/api/leaves", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       setLeaves(data.leaves || []);
@@ -2059,6 +2059,22 @@ export default function AdminPage() {
         });
         return;
       }
+      setLeaves((prev) =>
+        prev.map((l) =>
+          l.id === leaveId
+            ? {
+                ...l,
+                status,
+                ...(typeof data.updatedLeave?.appliedLeaves === "number"
+                  ? { appliedLeaves: data.updatedLeave.appliedLeaves }
+                  : {}),
+                ...(typeof data.updatedLeave?.appliedAbsent === "number"
+                  ? { appliedAbsent: data.updatedLeave.appliedAbsent }
+                  : {}),
+              }
+            : l
+        )
+      );
       const mailNote =
         data.emailSent === true
           ? " Notification email sent."
@@ -2067,12 +2083,16 @@ export default function AdminPage() {
           : "";
       setLeaveActionNotice({
         type: "success",
-        text: `Leave ${status} for ${empName}.${mailNote}`,
+        text: data.alreadyProcessed
+          ? `Leave was already ${status} for ${empName}. Refreshed status.`
+          : `Leave ${status} for ${empName}.${mailNote}`,
       });
-      fetchLeaves();
-      fetchEmployees();
-      fetchMonthlyAttendance();
-      fetchAttendanceLogs();
+      await Promise.all([
+        fetchLeaves(),
+        fetchEmployees(),
+        fetchMonthlyAttendance(),
+        fetchAttendanceLogs(),
+      ]);
     } catch {
       setLeaveActionNotice({
         type: "error",
@@ -2114,15 +2134,22 @@ export default function AdminPage() {
         body: JSON.stringify({ action: "confirm_deletion", leaveId }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setLeaves((prev) =>
+          prev.map((l) => (l.id === leaveId ? { ...l, deletionRequested: true, deletionStatus: "approved" } : l))
+        );
+      }
       setLeaveActionNotice(
         res.ok
           ? { type: "success", text: "Leave deletion approved and employee balance restored." }
           : { type: "error", text: data.error || "Failed to confirm deletion." }
       );
-      fetchLeaves();
-      fetchEmployees();
-      fetchMonthlyAttendance();
-      fetchAttendanceLogs();
+      await Promise.all([
+        fetchLeaves(),
+        fetchEmployees(),
+        fetchMonthlyAttendance(),
+        fetchAttendanceLogs(),
+      ]);
     } finally {
       setConfirmingDeletion(null);
     }
@@ -2156,13 +2183,17 @@ export default function AdminPage() {
         body: JSON.stringify({ action: "reject_deletion", leaveId }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setLeaves((prev) =>
+          prev.map((l) => (l.id === leaveId ? { ...l, deletionRequested: true, deletionStatus: "rejected" } : l))
+        );
+      }
       setLeaveActionNotice(
         res.ok
           ? { type: "success", text: "Leave deletion request rejected." }
           : { type: "error", text: data.error || "Failed to reject deletion." }
       );
-      fetchLeaves();
-      fetchAttendanceLogs();
+      await Promise.all([fetchLeaves(), fetchAttendanceLogs()]);
     } finally {
       setRejectingDeletion(null);
     }

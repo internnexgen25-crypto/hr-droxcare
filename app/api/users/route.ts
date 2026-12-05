@@ -17,6 +17,8 @@ import {
   splitTotalSalaryPackage,
 } from "@/lib/salaryBreakdown";
 
+export const dynamic = "force-dynamic";
+
 // GET /api/users — list all users (admin) or self (employee)
 export async function GET(req: NextRequest) {
   try {
@@ -31,11 +33,14 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ users: [auth.user] }, { status: 200 });
     }
 
-    const users = await getCollection<Omit<User, "id">>("users");
+    const users = await getCollection<Omit<User, "id">>("users", undefined, true);
 
     // Strip passwords before sending
     const safeUsers = users.map(({ password: _p, ...rest }) => rest);
-    return NextResponse.json({ users: safeUsers }, { status: 200 });
+    return NextResponse.json(
+      { users: safeUsers },
+      { status: 200, headers: { "Cache-Control": "no-store, max-age=0" } }
+    );
   } catch (error) {
     console.error("Get users error:", error);
     return NextResponse.json({ error: "Internal server error." }, { status: 500 });

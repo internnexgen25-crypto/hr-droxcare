@@ -235,7 +235,7 @@ export default function EmployeePage() {
   // ─── Fetch monthly Excel attendance ─────────────────────────────────────────
   const fetchMonthlyAttendance = useCallback(async () => {
     try {
-      const res = await fetch("/api/monthly-attendance");
+      const res = await fetch("/api/monthly-attendance?fresh=1", { cache: "no-store" });
       const data = await res.json();
       const months: MonthlyAttendanceData[] = (data.months ?? []).map(
         (m: MonthlyAttendanceData & { id: string }) => ({
@@ -266,7 +266,7 @@ export default function EmployeePage() {
   const fetchLeaves = useCallback(async (userId: string) => {
     setLoadingLeaves(true);
     try {
-      const res = await fetch(`/api/leaves?userId=${userId}`);
+      const res = await fetch(`/api/leaves?userId=${userId}`, { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       setMyLeaves(data.leaves || []);

@@ -7,18 +7,33 @@
  */
 
 import { getDoc, getCollection, updateDoc } from "@/lib/localdb";
-import { countWorkingDaysByMonth, normalizeName } from "@/lib/leaveCalculation";
+import { countWorkingDaysByMonth, listDateRange, normalizeName } from "@/lib/leaveCalculation";
+import { computeCountsFromDaily, isAttendanceHoliday } from "@/lib/attendanceCount";
 import type { AttendanceRecord } from "@/types/attendance";
 
 export function toDocId(monthLabel: string): string {
   return monthLabel.replace(/\s+/g, "-");
 }
 
+function recordMatchesEmployee(
+  record: Pick<AttendanceRecord, "employeeCode" | "employeeName">,
+  userName: string,
+  employeeCode?: string
+): boolean {
+  const code = String(employeeCode ?? "").trim().toLowerCase();
+  const recCode = String(record.employeeCode ?? "").trim().toLowerCase();
+  if (code && code !== "—" && code !== "-" && recCode && recCode === code) {
+    return true;
+  }
+  return normalizeName(record.employeeName) === normalizeName(userName);
+}
+
 export async function adjustMonthlyAttendance(
   userName: string,
   monthLabel: string,
   deltaLeaves: number,
-  deltaAbsent: number
+  deltaAbsent: number,
+  employeeCode?: string
 ): Promise<void> {
   const docId = toDocId(monthLabel);
   let monthDoc = await getDoc<{
@@ -26,9 +41,7 @@ export async function adjustMonthlyAttendance(
     rawRange: string;
     fileName: string;
     records: AttendanceRecord[];
-  }>("monthlyAttendance", docId);
-
-  const normTarget = normalizeName(userName);
+  }>("monthlyAttendance", docId, true);
 
   if (!monthDoc) {
     // Build a zero-filled roster from the most recent uploaded month
@@ -37,7 +50,7 @@ export async function adjustMonthlyAttendance(
       rawRange: string;
       fileName: string;
       records: AttendanceRecord[];
-    }>("monthlyAttendance");
+    }>("monthlyAttendance", undefined, true);
     const lastMonth = allMonths.length > 0 ? allMonths[allMonths.length - 1] : null;
     const templateRecords: AttendanceRecord[] = (lastMonth?.records ?? []).map((r) => ({
       employeeCode: r.employeeCode,
@@ -48,9 +61,9 @@ export async function adjustMonthlyAttendance(
       balance: 0,
     }));
 
-    if (!templateRecords.some((r) => normalizeName(r.employeeName) === normTarget)) {
+    if (!templateRecords.some((r) => recordMatchesEmployee(r, userName, employeeCode))) {
       templateRecords.push({
-        employeeCode: "—",
+        employeeCode: employeeCode || "—",
         employeeName: userName,
         present: 0,
         absent: 0,
@@ -64,16 +77,27 @@ export async function adjustMonthlyAttendance(
       fileName: "leave-generated",
       records: templateRecords as unknown as Record<string, unknown>[],
     });
-    monthDoc = await getDoc("monthlyAttendance", docId);
+    monthDoc = await getDoc("monthlyAttendance", docId, true);
   }
 
   if (!monthDoc) return;
 
   const records = Array.isArray(monthDoc.records)
-    ? (monthDoc.records as AttendanceRecord[])
+    ? [...(monthDoc.records as AttendanceRecord[])]
     : [];
+  const hasMatch = records.some((r) => recordMatchesEmployee(r, userName, employeeCode));
+  if (!hasMatch) {
+    records.push({
+      employeeCode: employeeCode || "—",
+      employeeName: userName,
+      present: 0,
+      absent: 0,
+      leaves: 0,
+      balance: 0,
+    });
+  }
   const updated = records.map((r) => {
-    if (normalizeName(r.employeeName) !== normTarget) return r;
+    if (!recordMatchesEmployee(r, userName, employeeCode)) return r;
     return {
       ...r,
       leaves: Math.max(0, (Number(r.leaves) || 0) + deltaLeaves),
@@ -90,6 +114,7 @@ export async function adjustMonthlyAttendance(
  */
 export async function adjustMonthlyAttendanceForRange(params: {
   userName: string;
+  employeeCode?: string;
   fromDate: string;
   toDate: string;
   bankHolidays: string[];
@@ -100,6 +125,7 @@ export async function adjustMonthlyAttendanceForRange(params: {
 }): Promise<string[]> {
   const {
     userName,
+    employeeCode,
     fromDate,
     toDate,
     bankHolidays,
@@ -156,14 +182,13 @@ export async function adjustMonthlyAttendanceForRange(params: {
       remPresent -= mPresent;
     }
 
-    await adjustMonthlyAttendance(userName, monthLabel, mLeaves, mAbsent);
+    await adjustMonthlyAttendance(userName, monthLabel, mLeaves, mAbsent, employeeCode);
     if (mPresent !== 0) {
       const docId = toDocId(monthLabel);
-      const monthDoc = await getDoc<{ records: AttendanceRecord[] }>("monthlyAttendance", docId);
+      const monthDoc = await getDoc<{ records: AttendanceRecord[] }>("monthlyAttendance", docId, true);
       if (monthDoc && Array.isArray(monthDoc.records)) {
-        const normTarget = normalizeName(userName);
         const updated = monthDoc.records.map((r) =>
-          normalizeName(r.employeeName) === normTarget
+          recordMatchesEmployee(r, userName, employeeCode)
             ? { ...r, present: Math.max(0, (Number(r.present) || 0) + mPresent) }
             : r
         );
@@ -175,4 +200,123 @@ export async function adjustMonthlyAttendanceForRange(params: {
   }
 
   return entries.map(([m]) => m);
+}
+
+export function mergeMonthlyRecordWithLeaveDates(params: {
+  record: AttendanceRecord;
+  monthLabel: string;
+  dateStatuses: Array<{ date: string; status: "leave" | "absent"; leaveType?: "SL" | "PL" | "CL" }>;
+  bankHolidays: string[];
+  companyHolidays: string[];
+}): AttendanceRecord {
+  const { record, monthLabel, dateStatuses, bankHolidays, companyHolidays } = params;
+  const existingDaily = Array.isArray(record.daily) ? [...record.daily] : [];
+  const wasFullSheet = existingDaily.length >= 15;
+  const byDate = new Map(existingDaily.map((entry) => [entry.date, entry]));
+
+  for (const item of dateStatuses) {
+    if (isAttendanceHoliday(item.date, bankHolidays, companyHolidays)) continue;
+    const existing = byDate.get(item.date);
+    byDate.set(item.date, {
+      ...(existing ?? {}),
+      date: item.date,
+      time: "",
+      status: item.status,
+      isManual: true,
+      ...(item.status === "leave" && item.leaveType ? { leaveType: item.leaveType } : {}),
+    });
+  }
+
+  const mergedDaily = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+
+  if (!wasFullSheet) {
+    // Summary Excel sheets or partial months (<15 daily rows) already received exact numeric deltas via
+    // adjustMonthlyAttendanceForRange; do NOT wipe out summary `present` counts using partial daily[].
+    return {
+      ...record,
+      daily: mergedDaily,
+    };
+  }
+
+  return {
+    ...record,
+    daily: mergedDaily,
+    ...computeCountsFromDaily({
+      daily: mergedDaily,
+      monthLabel,
+      bankHolidays,
+      companyHolidays,
+    }),
+  };
+}
+
+export async function applyLeaveDailyStatusAcrossMonths(params: {
+  userName: string;
+  employeeCode?: string;
+  fromDate: string;
+  toDate: string;
+  status: "approved" | "rejected";
+  appliedLeaves: number;
+  bankHolidays: string[];
+  companyHolidays: string[];
+  leaveType?: "SL" | "PL" | "CL" | "UL";
+}): Promise<void> {
+  const {
+    userName,
+    employeeCode,
+    fromDate,
+    toDate,
+    status,
+    appliedLeaves,
+    bankHolidays,
+    companyHolidays,
+    leaveType,
+  } = params;
+
+  const workingDates = listDateRange(fromDate, toDate).filter(
+    (d) => !isAttendanceHoliday(d, bankHolidays, companyHolidays)
+  );
+  if (workingDates.length === 0) return;
+
+  const paidSlots = status === "approved" && leaveType !== "UL" ? Math.max(0, Math.floor(appliedLeaves)) : 0;
+  const byMonth = new Map<
+    string,
+    Array<{ date: string; status: "leave" | "absent"; leaveType?: "SL" | "PL" | "CL" }>
+  >();
+
+  workingDates.forEach((dateStr, idx) => {
+    const dObj = new Date(dateStr + "T00:00:00");
+    if (Number.isNaN(dObj.getTime())) return;
+    const monthLabel = dObj.toLocaleString("en-US", { month: "short", year: "numeric" });
+    const dayStatus: "leave" | "absent" = idx < paidSlots ? "leave" : "absent";
+    const validType =
+      dayStatus === "leave" && (leaveType === "SL" || leaveType === "PL" || leaveType === "CL")
+        ? leaveType
+        : undefined;
+    const list = byMonth.get(monthLabel) ?? [];
+    list.push({ date: dateStr, status: dayStatus, leaveType: validType });
+    byMonth.set(monthLabel, list);
+  });
+
+  for (const [monthLabel, dateStatuses] of Array.from(byMonth.entries())) {
+    const docId = toDocId(monthLabel);
+    const monthDoc = await getDoc<{ records: AttendanceRecord[] }>("monthlyAttendance", docId, true);
+    if (!monthDoc || !Array.isArray(monthDoc.records)) continue;
+
+    const updated = monthDoc.records.map((record) =>
+      recordMatchesEmployee(record, userName, employeeCode)
+        ? mergeMonthlyRecordWithLeaveDates({
+            record,
+            monthLabel,
+            dateStatuses,
+            bankHolidays,
+            companyHolidays,
+          })
+        : record
+    );
+
+    await updateDoc("monthlyAttendance", docId, {
+      records: updated as unknown as Record<string, unknown>[],
+    });
+  }
 }

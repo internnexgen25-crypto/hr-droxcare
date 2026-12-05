@@ -7,6 +7,8 @@ import { generateMonthlyPayroll } from "@/lib/payrollService";
 import { requireAdmin, requireAuth } from "@/lib/authServer";
 import type { AttendanceDayEntry } from "@/types/attendance";
 
+export const dynamic = "force-dynamic";
+
 // Each monthly attendance snapshot is stored as a document in
 // the "monthlyAttendance" collection, keyed by a sanitised monthLabel
 // e.g. "Jan-2026" -> { monthLabel, rawRange, fileName, records: [...] }
@@ -374,8 +376,8 @@ export async function PATCH(req: NextRequest) {
     }
 
     const [months, users, policiesDoc, leaves, wfhRequests] = await Promise.all([
-      getCollection<{ id: string; monthLabel: string; rawRange?: string; fileName?: string; records: AttRecord[] }>("monthlyAttendance"),
-      getCollection<UserDoc>("users"),
+      getCollection<{ id: string; monthLabel: string; rawRange?: string; fileName?: string; records: AttRecord[] }>("monthlyAttendance", undefined, true),
+      getCollection<UserDoc>("users", undefined, true),
       getDoc<{
         bankHolidays?: string[];
         companyHolidays?: string[];
@@ -384,9 +386,9 @@ export async function PATCH(req: NextRequest) {
         allowanceRate?: number;
         pfRate?: number;
         taxRate?: number;
-      }>("policies", "default"),
-      getCollection<LeaveDoc>("leaveRequests"),
-      getCollection<WfhDoc>("wfhRequests"),
+      }>("policies", "default", true),
+      getCollection<LeaveDoc>("leaveRequests", undefined, true),
+      getCollection<WfhDoc>("wfhRequests", undefined, true),
     ]);
 
     const userNameById = new Map<string, string>();

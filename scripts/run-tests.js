@@ -1184,6 +1184,62 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     `Expected 2-page PDF even for empty roster, got pages=${emptyDoc.getPageCount()}`
   );
   console.log("[PASS] monthly attendance report PDF & analytics stats tests");
+
+  // 30. Leave approval daily sync, summary preservation & force-dynamic route tests
+  const leaveSrv = loadTsModule("lib/leaveServer.ts");
+  const summaryRec = {
+    employeeCode: "DX-010",
+    employeeName: "Asha Mehta",
+    present: 20,
+    absent: 0,
+    leaves: 2,
+    balance: 0,
+    daily: [],
+  };
+  const mergedSummary = leaveSrv.mergeMonthlyRecordWithLeaveDates({
+    record: summaryRec,
+    monthLabel: "Dec 2026",
+    dateStatuses: [
+      { date: "2026-12-03", status: "leave", leaveType: "PL" },
+      { date: "2026-12-04", status: "absent" },
+    ],
+    bankHolidays: [],
+    companyHolidays: [],
+  });
+  assert(
+    mergedSummary.present === 20 &&
+      mergedSummary.leaves === 2 &&
+      mergedSummary.daily.length === 2 &&
+      mergedSummary.daily[0].status === "leave" &&
+      mergedSummary.daily[0].isManual === true &&
+      mergedSummary.daily[1].status === "absent",
+    `Expected summary-only attendance record to retain present=20 and record daily statuses, got ${JSON.stringify(mergedSummary)}`
+  );
+
+  const fullSheetDaily = Array.from({ length: 20 }, (_, i) => ({
+    date: `2026-12-${String(i + 1).padStart(2, "0")}`,
+    time: "09:30",
+    status: "present",
+  }));
+  const mergedFullSheet = leaveSrv.mergeMonthlyRecordWithLeaveDates({
+    record: { ...summaryRec, present: 20, leaves: 0, daily: fullSheetDaily },
+    monthLabel: "Dec 2026",
+    dateStatuses: [{ date: "2026-12-03", status: "leave", leaveType: "SL" }],
+    bankHolidays: [],
+    companyHolidays: [],
+  });
+  const leavesRouteSrc = fs.readFileSync(path.join(process.cwd(), "app", "api", "leaves", "route.ts"), "utf8");
+  const tokenMgrSrc = fs.readFileSync(path.join(process.cwd(), "lib", "tokenManager.ts"), "utf8");
+  assert(
+    mergedFullSheet.leaves === 1 &&
+      mergedFullSheet.daily.find((d) => d.date === "2026-12-03")?.status === "leave" &&
+      leavesRouteSrc.includes('export const dynamic = "force-dynamic"') &&
+      leavesRouteSrc.includes("alreadyProcessed") &&
+      leavesRouteSrc.includes("updatedLeave") &&
+      tokenMgrSrc.includes("Force refresh"),
+    "Expected full-sheet leave merge to recount daily totals and leave API routes to enforce fresh uncached reads and idempotency"
+  );
+  console.log("[PASS] leave approval daily sync, summary preservation & force-dynamic checks");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

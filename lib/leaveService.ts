@@ -18,7 +18,7 @@ import {
   countWorkingDays,
   getEmployeeLeaveLimit,
 } from "@/lib/leaveCalculation";
-import { adjustMonthlyAttendanceForRange } from "@/lib/leaveServer";
+import { adjustMonthlyAttendanceForRange, applyLeaveDailyStatusAcrossMonths } from "@/lib/leaveServer";
 import type { LeaveRequest, Policies, WfhRequest, User } from "@/lib/types";
 import type { MonthlyAttendanceData } from "@/types/attendance";
 
@@ -95,16 +95,18 @@ export async function processLeaveAction(
 
     const leaveRequest = await getDoc<LeaveRequest>(
       "leaveRequests",
-      tokenData.leaveRequestId
+      tokenData.leaveRequestId,
+      true
     );
-    if (!leaveRequest) {
+    if (!leaveRequest || (leaveRequest.status && leaveRequest.status !== "pending")) {
       return { success: false };
     }
 
-    const user = await getDoc<User>("users", leaveRequest.userId);
+    const user = await getDoc<User>("users", leaveRequest.userId, true);
     const employeeDisplayName = user?.name || "Employee";
+    const employeeCode = user?.employeeCode || user?.empCode;
 
-    const policiesDoc = await getDoc<Policies>("policies", "default");
+    const policiesDoc = await getDoc<Policies>("policies", "default", true);
     const bankHolidays = policiesDoc?.bankHolidays || [];
     const companyHolidays = policiesDoc?.companyHolidays || [];
 
@@ -116,36 +118,49 @@ export async function processLeaveAction(
     );
 
     const newStatus = action === "approve" ? "approved" : "rejected";
+    const reqLeaveType = (leaveRequest.leaveType ?? "SL") as "SL" | "PL" | "CL" | "UL";
 
     let appliedLeaves = 0;
     let appliedAbsent = 0;
 
     const fromDateObj = new Date(leaveRequest.fromDate + "T00:00:00");
-    const targetMonth = !isNaN(fromDateObj.getTime())
-      ? fromDateObj.toLocaleString("en-US", { month: "short", year: "numeric" })
-      : "";
 
     if (action === "approve") {
-      const allMonthly = await getCollection<MonthlyAttendanceData>("monthlyAttendance");
-      const allLeaves = await getCollection<LeaveRequest>("leaveRequests");
+      if (reqLeaveType === "UL") {
+        appliedLeaves = 0;
+        appliedAbsent = workingDays;
+      } else {
+        const allMonthly = await getCollection<MonthlyAttendanceData>("monthlyAttendance", undefined, true);
+        const allLeaves = await getCollection<LeaveRequest>("leaveRequests", undefined, true);
 
-      const stats = calculateEmployeeLeaveStats({
-        employeeName: employeeDisplayName,
-        userId: leaveRequest.userId,
-        userTotalLeaves: user?.totalLeaves,
-        policies: policiesDoc,
-        monthlyAttendance: allMonthly,
-        leaveRequests: allLeaves.filter((l) => l.id !== tokenData.leaveRequestId),
-        targetYear: !isNaN(fromDateObj.getTime()) ? fromDateObj.getFullYear() : new Date().getFullYear(),
-      });
+        const stats = calculateEmployeeLeaveStats({
+          employeeName: employeeDisplayName,
+          userId: leaveRequest.userId,
+          userTotalLeaves: user?.totalLeaves,
+          policies: policiesDoc,
+          monthlyAttendance: allMonthly,
+          leaveRequests: allLeaves.filter((l) => l.id !== tokenData.leaveRequestId),
+          targetYear: !isNaN(fromDateObj.getTime()) ? fromDateObj.getFullYear() : new Date().getFullYear(),
+        });
 
-      appliedLeaves = Math.min(workingDays, stats.annualRemaining);
-      appliedAbsent = Math.max(0, workingDays - appliedLeaves);
+        const typeRemaining =
+          reqLeaveType === "PL"
+            ? stats.byType.PL.remaining
+            : reqLeaveType === "SL"
+            ? stats.byType.SL.remaining
+            : stats.byType.CL.remaining;
+        const allowedCap = Math.min(stats.annualRemaining, typeRemaining);
+
+        appliedLeaves = Math.min(workingDays, Math.max(0, allowedCap));
+        appliedAbsent = Math.max(0, workingDays - appliedLeaves);
+      }
 
       await updateDoc("leaveRequests", tokenData.leaveRequestId, {
         status: "approved",
         appliedLeaves,
         appliedAbsent,
+        reviewedBy: adminName,
+        reviewedAt: new Date().toISOString(),
       });
 
       if (appliedLeaves > 0) {
@@ -154,16 +169,6 @@ export async function processLeaveAction(
       if (appliedAbsent > 0) {
         await incrementField("users", leaveRequest.userId, "absentDays", appliedAbsent);
       }
-
-      await adjustMonthlyAttendanceForRange({
-        userName: employeeDisplayName,
-        fromDate: leaveRequest.fromDate,
-        toDate: leaveRequest.toDate,
-        bankHolidays,
-        companyHolidays,
-        totalLeavesDelta: appliedLeaves,
-        totalAbsentDelta: appliedAbsent,
-      });
     } else {
       appliedLeaves = 0;
       appliedAbsent = workingDays;
@@ -172,32 +177,50 @@ export async function processLeaveAction(
         status: "rejected",
         appliedLeaves: 0,
         appliedAbsent,
+        reviewedBy: adminName,
+        reviewedAt: new Date().toISOString(),
       });
 
       if (appliedAbsent > 0) {
         await incrementField("users", leaveRequest.userId, "absentDays", appliedAbsent);
       }
-
-      await adjustMonthlyAttendanceForRange({
-        userName: employeeDisplayName,
-        fromDate: leaveRequest.fromDate,
-        toDate: leaveRequest.toDate,
-        bankHolidays,
-        companyHolidays,
-        totalLeavesDelta: 0,
-        totalAbsentDelta: appliedAbsent,
-      });
     }
 
-    // Send status email to employee
-    await sendLeaveStatusEmail(
-      employeeDisplayName,
-      tokenData.userEmail || user?.email || "",
-      leaveRequest.fromDate,
-      leaveRequest.toDate,
-      newStatus as "approved" | "rejected",
-      adminName
-    );
+    await adjustMonthlyAttendanceForRange({
+      userName: employeeDisplayName,
+      employeeCode,
+      fromDate: leaveRequest.fromDate,
+      toDate: leaveRequest.toDate,
+      bankHolidays,
+      companyHolidays,
+      totalLeavesDelta: appliedLeaves,
+      totalAbsentDelta: appliedAbsent,
+    });
+    await applyLeaveDailyStatusAcrossMonths({
+      userName: employeeDisplayName,
+      employeeCode,
+      fromDate: leaveRequest.fromDate,
+      toDate: leaveRequest.toDate,
+      status: newStatus,
+      appliedLeaves,
+      bankHolidays,
+      companyHolidays,
+      leaveType: reqLeaveType,
+    });
+
+    // Send status email to employee (non-blocking)
+    try {
+      await sendLeaveStatusEmail(
+        employeeDisplayName,
+        tokenData.userEmail || user?.email || "",
+        leaveRequest.fromDate,
+        leaveRequest.toDate,
+        newStatus as "approved" | "rejected",
+        adminName
+      );
+    } catch (emailErr) {
+      console.warn("Failed to send leave status email:", emailErr);
+    }
 
     await recordAuditLog({
       editorId: "email-action",

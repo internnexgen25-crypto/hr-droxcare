@@ -5,7 +5,7 @@
  */
 
 import { randomBytes } from "crypto";
-import { addDoc, getDoc, queryCollection, updateDoc } from "@/lib/localdb";
+import { addDoc, getCollection, queryCollection, updateDoc } from "@/lib/localdb";
 import type { EmailApprovalToken } from "@/lib/types";
 
 const TOKEN_LENGTH = 32; // bytes
@@ -64,12 +64,13 @@ export async function validateAndUseToken(
   action: "approve" | "reject"
 ): Promise<(EmailApprovalToken & { id: string }) | null> {
   try {
-    // Find token in database
-    const allTokens = await queryCollection<Omit<EmailApprovalToken, "id">>(
+    // Force refresh so tokens created on another serverless instance are immediately visible
+    const collectionDocs = await getCollection<Omit<EmailApprovalToken, "id">>(
       "emailApprovalTokens",
-      "token",
-      token
+      undefined,
+      true
     );
+    const allTokens = collectionDocs.filter((d) => d.token === token);
 
     if (allTokens.length === 0) {
       console.warn(`Token not found: ${token}`);

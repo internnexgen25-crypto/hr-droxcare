@@ -5,8 +5,7 @@ import { isPredefinedBankHoliday } from "@/lib/bankHolidays";
 import { notifyAdminAboutLeaveRequest } from "@/lib/leaveService";
 import { sendLeaveStatusEmail } from "@/lib/emailService";
 import { recordAuditLog } from "@/lib/auditLogger";
-import { adjustMonthlyAttendanceForRange } from "@/lib/leaveServer";
-import { computeCountsFromDaily } from "@/lib/attendanceCount";
+import { adjustMonthlyAttendanceForRange, applyLeaveDailyStatusAcrossMonths } from "@/lib/leaveServer";
 import { requireAdmin, requireAuth } from "@/lib/authServer";
 import {
   calculateEmployeeLeaveStats,
@@ -14,6 +13,8 @@ import {
   normalizeName,
 } from "@/lib/leaveCalculation";
 import type { MonthlyAttendanceData } from "@/types/attendance";
+
+export const dynamic = "force-dynamic";
 
 /** Count calendar days between two YYYY-MM-DD strings, inclusive. */
 function countDays(fromDate: string, toDate: string): number {
@@ -71,43 +72,6 @@ function formatOverlapRange(fromDate: string, toDate: string): string {
   return fromDate === toDate ? fromDate : `${fromDate} to ${toDate}`;
 }
 
-async function sumRejectedOverlapWorkingDays(
-  userId: string,
-  fromDate: string,
-  toDate: string,
-  bankHolidays: string[],
-  companyHolidays: string[]
-): Promise<number> {
-  const all = await queryCollection<Omit<LeaveRequest, "id">>("leaveRequests", "userId", userId);
-  let total = 0;
-  for (const req of all) {
-    if (req.status !== "rejected" || req.deletionRequested) continue;
-    const overlap = overlapRange(fromDate, toDate, req.fromDate, req.toDate);
-    if (!overlap) continue;
-    total += countWorkingDays(overlap[0], overlap[1], bankHolidays, companyHolidays);
-  }
-  return total;
-}
-
-async function sumApprovedLeaveDays(
-  userId: string,
-  bankHolidays: string[],
-  companyHolidays: string[]
-): Promise<{ total: number; byType: Record<"SL" | "CL" | "PL", number> }> {
-  const all = await queryCollection<Omit<LeaveRequest, "id">>("leaveRequests", "userId", userId);
-  const byType: Record<"SL" | "CL" | "PL", number> = { SL: 0, CL: 0, PL: 0 };
-  let total = 0;
-  for (const req of all) {
-    if (req.status !== "approved" || req.deletionRequested) continue;
-    const days = countWorkingDays(req.fromDate, req.toDate, bankHolidays, companyHolidays);
-    total += days;
-    if (req.leaveType === "SL" || req.leaveType === "CL" || req.leaveType === "PL") {
-      byType[req.leaveType] += days;
-    }
-  }
-  return { total, byType };
-}
-
 type AttRecord = {
   employeeCode: string;
   employeeName: string;
@@ -118,161 +82,23 @@ type AttRecord = {
   [key: string]: unknown;
 };
 
-/**
- * Adjust the monthly attendance record for a user in a specific month.
- * If the month doesn’t exist yet, it is created from the most-recent month’s
- * employee list with all numeric fields zeroed.
- */
-async function adjustMonthlyAttendance(
-  userName: string,
-  monthLabel: string,
-  deltaLeaves: number,
-  deltaAbsent: number
-): Promise<void> {
-  const docId = toDocId(monthLabel);
-  let monthDoc = await getDoc<{ monthLabel: string; rawRange: string; fileName: string; records: AttRecord[] }>("monthlyAttendance", docId);
-
-  if (!monthDoc) {
-    // Build a zero-filled roster from the most recent uploaded month
-    const allMonths = await getCollection<{ monthLabel: string; rawRange: string; fileName: string; records: AttRecord[] }>("monthlyAttendance");
-    const lastMonth = allMonths.length > 0 ? allMonths[allMonths.length - 1] : null;
-    const templateRecords: AttRecord[] = (lastMonth?.records ?? []).map((r) => ({
-      ...r,
-      present: 0,
-      absent: 0,
-      leaves: 0,
-      balance: 0,
-    }));
-    // Ensure the employee exists in the list
-    const nameLower = userName.trim().toLowerCase();
-    if (!templateRecords.some((r) => r.employeeName.trim().toLowerCase() === nameLower)) {
-      templateRecords.push({ employeeCode: "—", employeeName: userName, present: 0, absent: 0, leaves: 0, balance: 0 });
-    }
-    await updateDoc("monthlyAttendance", docId, { monthLabel, rawRange: "", fileName: "leave-generated", records: templateRecords as unknown as Record<string, unknown>[] });
-    monthDoc = await getDoc("monthlyAttendance", docId);
-  }
-
-  if (!monthDoc) return;
-
-  const nameLower = userName.trim().toLowerCase();
-  const records = Array.isArray(monthDoc.records) ? (monthDoc.records as AttRecord[]) : [];
-  const updated = records.map((r) => {
-    if (r.employeeName.trim().toLowerCase() !== nameLower) return r;
-    return {
-      ...r,
-      leaves: Math.max(0, (r.leaves || 0) + deltaLeaves),
-      absent: Math.max(0, (r.absent || 0) + deltaAbsent),
-    };
-  });
-  await updateDoc("monthlyAttendance", docId, { records: updated as unknown as Record<string, unknown>[] });
-}
-
 async function adjustMonthlyPresence(
   userName: string,
   monthLabel: string,
   deltaPresent: number
 ): Promise<void> {
   const docId = toDocId(monthLabel);
-  const monthDoc = await getDoc<{ records: AttRecord[] }>("monthlyAttendance", docId);
+  const monthDoc = await getDoc<{ records: AttRecord[] }>("monthlyAttendance", docId, true);
   if (!monthDoc || !Array.isArray(monthDoc.records)) return;
 
-  const nameLower = userName.trim().toLowerCase();
+  const nameLower = normalizeName(userName);
   const updated = (monthDoc.records as AttRecord[]).map((r) => {
-    if (r.employeeName.trim().toLowerCase() !== nameLower) return r;
+    if (normalizeName(r.employeeName) !== nameLower) return r;
     return {
       ...r,
       present: Math.max(0, (r.present || 0) + deltaPresent),
     };
   });
-  await updateDoc("monthlyAttendance", docId, { records: updated as unknown as Record<string, unknown>[] });
-}
-
-function listDateRange(fromDate: string, toDate: string): string[] {
-  const [safeFrom, safeTo] = fromDate <= toDate ? [fromDate, toDate] : [toDate, fromDate];
-  const start = new Date(safeFrom + "T00:00:00");
-  const end = new Date(safeTo + "T00:00:00");
-  const dates: string[] = [];
-  const current = new Date(start);
-  while (current <= end) {
-    const yyyy = current.getFullYear();
-    const mm = String(current.getMonth() + 1).padStart(2, "0");
-    const dd = String(current.getDate()).padStart(2, "0");
-    dates.push(`${yyyy}-${mm}-${dd}`);
-    current.setDate(current.getDate() + 1);
-  }
-  return dates;
-}
-
-function filterDatesForMonth(monthLabel: string, dates: string[]): string[] {
-  const base = new Date("01 " + monthLabel);
-  if (Number.isNaN(base.getTime())) return dates;
-  const targetYear = base.getFullYear();
-  const targetMonth = base.getMonth();
-  return dates.filter((dateStr) => {
-    const date = new Date(dateStr + "T00:00:00");
-    return date.getFullYear() === targetYear && date.getMonth() === targetMonth;
-  });
-}
-
-function isHolidayDate(
-  dateStr: string,
-  bankHolidays: string[],
-  companyHolidays: string[]
-): boolean {
-  return isPredefinedBankHoliday(dateStr) || bankHolidays.includes(dateStr) || companyHolidays.includes(dateStr);
-}
-
-async function updateMonthlyDailyStatus(
-  userName: string,
-  monthLabel: string,
-  fromDate: string,
-  toDate: string,
-  status: "leave" | "wfh" | "absent",
-  bankHolidays: string[],
-  companyHolidays: string[],
-  leaveType?: "SL" | "PL" | "CL"
-): Promise<void> {
-  const docId = toDocId(monthLabel);
-  let monthDoc = await getDoc<{ monthLabel: string; rawRange: string; fileName: string; records: AttRecord[] }>(
-    "monthlyAttendance",
-    docId
-  );
-
-  if (!monthDoc) {
-    await adjustMonthlyAttendance(userName, monthLabel, 0, 0);
-    monthDoc = await getDoc("monthlyAttendance", docId);
-  }
-
-  if (!monthDoc || !Array.isArray(monthDoc.records)) return;
-
-  const nameLower = normalizeName(userName);
-  const dates = filterDatesForMonth(monthLabel, listDateRange(fromDate, toDate));
-  const updated = (monthDoc.records as AttRecord[]).map((record) => {
-    if (normalizeName(record.employeeName) !== nameLower) return record;
-    const daily = Array.isArray(record.daily) ? [...record.daily] : [];
-    const byDate = new Map(daily.map((entry) => [entry.date, entry]));
-    for (const dateStr of dates) {
-      if (isHolidayDate(dateStr, bankHolidays, companyHolidays)) continue;
-      const existing = byDate.get(dateStr);
-      if (existing) {
-        byDate.set(dateStr, { ...existing, status, leaveType: leaveType ?? (existing as any).leaveType, time: "" });
-      } else {
-        byDate.set(dateStr, { date: dateStr, time: "", status, ...(leaveType ? { leaveType } : {}) });
-      }
-    }
-    const mergedDaily = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
-    return {
-      ...record,
-      daily: mergedDaily,
-      ...computeCountsFromDaily({
-        daily: mergedDaily,
-        monthLabel,
-        bankHolidays,
-        companyHolidays,
-      }),
-    };
-  });
-
   await updateDoc("monthlyAttendance", docId, { records: updated as unknown as Record<string, unknown>[] });
 }
 
@@ -286,11 +112,16 @@ export async function GET(req: NextRequest) {
     const requestedUserId = searchParams.get("userId");
     const targetUserId = auth.user.role === "admin" ? requestedUserId : auth.user.id;
 
+    // Force refresh so status updates made from another instance or email link appear immediately
+    const allLeaves = await getCollection<Omit<LeaveRequest, "id">>("leaveRequests", "-fromDate", true);
     const leaves = targetUserId
-      ? await queryCollection<Omit<LeaveRequest, "id">>("leaveRequests", "userId", targetUserId, "-fromDate")
-      : await getCollection<Omit<LeaveRequest, "id">>("leaveRequests", "-fromDate");
+      ? allLeaves.filter((l) => l.userId === targetUserId)
+      : allLeaves;
 
-    return NextResponse.json({ leaves }, { status: 200 });
+    return NextResponse.json(
+      { leaves },
+      { status: 200, headers: { "Cache-Control": "no-store, max-age=0" } }
+    );
   } catch (error) {
     console.error("Get leaves error:", error);
     return NextResponse.json({ error: "Internal server error." }, { status: 500 });
@@ -475,7 +306,7 @@ export async function POST(req: NextRequest) {
               totalLeavesDelta: -(originalReq.appliedLeaves ?? 0),
               totalAbsentDelta: -(originalReq.appliedAbsent ?? 0),
             });
-            const spannedMonths = await adjustMonthlyAttendanceForRange({
+            await adjustMonthlyAttendanceForRange({
               userName: userDoc.name,
               fromDate,
               toDate,
@@ -484,9 +315,16 @@ export async function POST(req: NextRequest) {
               totalLeavesDelta: appliedLeaves,
               totalAbsentDelta: appliedAbsent,
             });
-            for (const m of spannedMonths) {
-              await updateMonthlyDailyStatus(userDoc.name, m, fromDate, toDate, "leave", bankHolidays, companyHolidays);
-            }
+            await applyLeaveDailyStatusAcrossMonths({
+              userName: userDoc.name,
+              fromDate,
+              toDate,
+              status: "approved",
+              appliedLeaves,
+              bankHolidays,
+              companyHolidays,
+              leaveType: effectiveLeaveType,
+            });
           }
 
           // Hide original request from both admin and employee
@@ -648,7 +486,7 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: "leaveId is required." }, { status: 400 });
       }
 
-      const leave = await getDoc<{ userId: string; fromDate: string; toDate: string; status: string; appliedLeaves?: number; appliedAbsent?: number }>("leaveRequests", leaveId);
+      const leave = await getDoc<{ userId: string; fromDate: string; toDate: string; status: string; appliedLeaves?: number; appliedAbsent?: number }>("leaveRequests", leaveId, true);
       if (!leave) {
         return NextResponse.json({ error: "Leave request not found." }, { status: 404 });
       }
@@ -747,48 +585,112 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    const leaveRequest = await getDoc<{ fromDate: string; toDate: string; leaveType?: string; status?: string }>("leaveRequests", leaveId);
-    const previousStatus = leaveRequest?.status || "pending";
-    const days = leaveRequest ? countDays(leaveRequest.fromDate, leaveRequest.toDate) : 1;
-    const reqLeaveType = (leaveRequest?.leaveType ?? "SL") as "SL" | "PL" | "CL" | "UL";
+    const leaveRequest = await getDoc<{
+      userId: string;
+      fromDate: string;
+      toDate: string;
+      leaveType?: string;
+      status?: string;
+      appliedLeaves?: number;
+      appliedAbsent?: number;
+    }>("leaveRequests", leaveId, true);
 
-    const policiesDoc = await getDoc<{
-      annualLeaves?: number;
-      sickLeaves?: number;
-      casualLeaves?: number;
-      paidLeaves?: number;
-      bankHolidays?: string[];
-      companyHolidays?: string[];
-    }>("policies", "default");
+    if (!leaveRequest) {
+      return NextResponse.json({ error: "Leave request not found." }, { status: 404 });
+    }
+
+    const previousStatus = leaveRequest.status || "pending";
+    if (previousStatus === status) {
+      return NextResponse.json(
+        {
+          message: `Leave request is already ${status}.`,
+          alreadyProcessed: true,
+          emailSent: false,
+          updatedLeave: {
+            id: leaveId,
+            status,
+            appliedLeaves: leaveRequest.appliedLeaves ?? 0,
+            appliedAbsent: leaveRequest.appliedAbsent ?? 0,
+          },
+        },
+        { status: 200 }
+      );
+    }
+
+    const effectiveUserId = leaveRequest.userId || userId;
+    const reqLeaveType = (leaveRequest.leaveType ?? "SL") as "SL" | "PL" | "CL" | "UL";
+
+    const [policiesDoc, userDoc] = await Promise.all([
+      getDoc<{
+        annualLeaves?: number;
+        sickLeaves?: number;
+        casualLeaves?: number;
+        paidLeaves?: number;
+        bankHolidays?: string[];
+        companyHolidays?: string[];
+      }>("policies", "default", true),
+      getDoc<User>("users", effectiveUserId, true),
+    ]);
+
     const bankHolidays = policiesDoc?.bankHolidays ?? [];
     const companyHolidays = policiesDoc?.companyHolidays ?? [];
-    const workingDays = leaveRequest
-      ? countWorkingDays(leaveRequest.fromDate, leaveRequest.toDate, bankHolidays, companyHolidays)
-      : days;
+    const workingDays = countWorkingDays(
+      leaveRequest.fromDate,
+      leaveRequest.toDate,
+      bankHolidays,
+      companyHolidays
+    );
+    const employeeCode = userDoc?.employeeCode || userDoc?.empCode;
+
+    // If switching from an already-decided state (e.g. rejected -> approved or approved -> rejected),
+    // revert that request's previous counters first so nothing double-counts.
+    if (previousStatus === "approved" || previousStatus === "rejected") {
+      const cap = typeof policiesDoc?.annualLeaves === "number" ? policiesDoc.annualLeaves : Number.MAX_SAFE_INTEGER;
+      const prevLeaves =
+        leaveRequest.appliedLeaves ?? (previousStatus === "approved" ? Math.min(workingDays, cap) : 0);
+      const prevAbsent =
+        leaveRequest.appliedAbsent ??
+        (previousStatus === "approved" ? Math.max(0, workingDays - prevLeaves) : workingDays);
+
+      if (prevLeaves > 0) await incrementField("users", effectiveUserId, "leavesTaken", -prevLeaves);
+      if (prevAbsent > 0) await incrementField("users", effectiveUserId, "absentDays", -prevAbsent);
+
+      if (userDoc?.name) {
+        await adjustMonthlyAttendanceForRange({
+          userName: userDoc.name,
+          employeeCode,
+          fromDate: leaveRequest.fromDate,
+          toDate: leaveRequest.toDate,
+          bankHolidays,
+          companyHolidays,
+          totalLeavesDelta: -prevLeaves,
+          totalAbsentDelta: -prevAbsent,
+        });
+      }
+    }
 
     let appliedLeaves = 0;
     let appliedAbsent = 0;
 
-    let convertedFromRejected = 0;
     if (status === "approved") {
-      const userDoc = await getDoc<User>("users", userId);
-      const allMonthlyDocs = await getCollection<MonthlyAttendanceData>("monthlyAttendance");
-      const allLeaveDocs = await getCollection<LeaveRequest>("leaveRequests");
+      const [allMonthlyDocs, allLeaveDocs] = await Promise.all([
+        getCollection<MonthlyAttendanceData>("monthlyAttendance", undefined, true),
+        getCollection<LeaveRequest>("leaveRequests", undefined, true),
+      ]);
 
       const leaveStats = calculateEmployeeLeaveStats({
         employeeName: userDoc?.name || "",
-        userId,
+        userId: effectiveUserId,
         userTotalLeaves: userDoc?.totalLeaves,
         policies: policiesDoc,
         monthlyAttendance: allMonthlyDocs,
         leaveRequests: allLeaveDocs.filter((l) => l.id !== leaveId),
-        targetYear: leaveRequest ? new Date(leaveRequest.fromDate + "T00:00:00").getFullYear() : new Date().getFullYear(),
+        targetYear: new Date(leaveRequest.fromDate + "T00:00:00").getFullYear(),
       });
 
       const remaining = leaveStats.annualRemaining;
 
       if (reqLeaveType === "UL") {
-        convertedFromRejected = 0;
         appliedLeaves = 0;
         appliedAbsent = workingDays;
       } else {
@@ -799,12 +701,7 @@ export async function PATCH(req: NextRequest) {
             ? Math.min(remaining, leaveStats.byType.SL.remaining)
             : Math.min(remaining, leaveStats.byType.CL.remaining);
 
-        const rejectedOverlapDays = leaveRequest
-          ? await sumRejectedOverlapWorkingDays(userId, leaveRequest.fromDate, leaveRequest.toDate, bankHolidays, companyHolidays)
-          : 0;
-        convertedFromRejected = Math.min(rejectedOverlapDays, allowedCap, workingDays);
-
-        appliedLeaves = Math.min(workingDays, allowedCap);
+        appliedLeaves = Math.min(workingDays, Math.max(0, allowedCap));
         appliedAbsent = Math.max(0, workingDays - appliedLeaves);
       }
     } else {
@@ -813,8 +710,9 @@ export async function PATCH(req: NextRequest) {
     }
 
     // Handle overlap with WFH requests when leave is approved
-    if (status === "approved" && leaveRequest) {
-      const wfhRequests = await queryCollection<Record<string, unknown>>("wfhRequests", "userId", userId);
+    if (status === "approved") {
+      const allWfh = await getCollection<Record<string, unknown>>("wfhRequests", undefined, true);
+      const wfhRequests = allWfh.filter((w) => w.userId === effectiveUserId);
       for (const wfh of wfhRequests) {
         if (wfh.status !== "approved" && wfh.status !== "rejected") continue;
         if (wfh.deletionRequested) continue;
@@ -822,12 +720,9 @@ export async function PATCH(req: NextRequest) {
         if (!overlap) continue;
 
         const overlapWorking = countWorkingDays(overlap[0], overlap[1], bankHolidays, companyHolidays);
-        if (wfh.status === "approved" && overlapWorking > 0) {
-          const userDoc = await getDoc<{ name: string }>("users", userId);
-          if (userDoc?.name) {
-            const targetMonth = toMonthLabel(overlap[0]);
-            await adjustMonthlyPresence(userDoc.name, targetMonth, -overlapWorking);
-          }
+        if (wfh.status === "approved" && overlapWorking > 0 && userDoc?.name) {
+          const targetMonth = toMonthLabel(overlap[0]);
+          await adjustMonthlyPresence(userDoc.name, targetMonth, -overlapWorking);
         }
 
         if (wfh.id) {
@@ -845,66 +740,65 @@ export async function PATCH(req: NextRequest) {
     });
 
     if (status === "approved") {
-      await incrementField("users", userId, "leavesTaken", appliedLeaves);
-      if (appliedAbsent > 0) await incrementField("users", userId, "absentDays", appliedAbsent);
-      if (convertedFromRejected > 0) {
-        await incrementField("users", userId, "absentDays", -convertedFromRejected);
-      }
-    } else {
-      await incrementField("users", userId, "absentDays", appliedAbsent);
+      if (appliedLeaves > 0) await incrementField("users", effectiveUserId, "leavesTaken", appliedLeaves);
+      if (appliedAbsent > 0) await incrementField("users", effectiveUserId, "absentDays", appliedAbsent);
+    } else if (appliedAbsent > 0) {
+      await incrementField("users", effectiveUserId, "absentDays", appliedAbsent);
     }
 
-    // Update monthly attendance record across all spanned months
-    const userDoc = await getDoc<User>("users", userId);
-    if (userDoc?.name && leaveRequest) {
-      const spannedMonths = await adjustMonthlyAttendanceForRange({
+    // Update monthly attendance summary & daily status across all spanned months
+    if (userDoc?.name) {
+      await adjustMonthlyAttendanceForRange({
         userName: userDoc.name,
+        employeeCode,
         fromDate: leaveRequest.fromDate,
         toDate: leaveRequest.toDate,
         bankHolidays,
         companyHolidays,
-        totalLeavesDelta: appliedLeaves + (status === "approved" ? convertedFromRejected : 0),
-        totalAbsentDelta: appliedAbsent - (status === "approved" ? convertedFromRejected : 0),
+        totalLeavesDelta: appliedLeaves,
+        totalAbsentDelta: appliedAbsent,
       });
-      const dailyStatus: "leave" | "absent" =
-        status === "rejected" || (appliedLeaves === 0 && appliedAbsent > 0) ? "absent" : "leave";
-      for (const m of spannedMonths) {
-        await updateMonthlyDailyStatus(
-          userDoc.name,
-          m,
-          leaveRequest.fromDate,
-          leaveRequest.toDate,
-          dailyStatus,
-          bankHolidays,
-          companyHolidays,
-          dailyStatus === "leave" && reqLeaveType !== "UL" ? reqLeaveType : undefined
-        );
-      }
+      await applyLeaveDailyStatusAcrossMonths({
+        userName: userDoc.name,
+        employeeCode,
+        fromDate: leaveRequest.fromDate,
+        toDate: leaveRequest.toDate,
+        status,
+        appliedLeaves,
+        bankHolidays,
+        companyHolidays,
+        leaveType: reqLeaveType,
+      });
     }
 
     let emailSent = false;
     let emailError = "";
-    if (userDoc?.email && leaveRequest) {
-      emailSent = await sendLeaveStatusEmail(
-        userDoc.name || "Employee",
-        userDoc.email,
-        leaveRequest.fromDate,
-        leaveRequest.toDate,
-        status,
-        auth.user.name || "Administrator"
-      );
-      if (!emailSent) {
-        emailError = `SMTP failed to send notification email to ${userDoc.email}.`;
+    if (userDoc?.email) {
+      try {
+        emailSent = await sendLeaveStatusEmail(
+          userDoc.name || "Employee",
+          userDoc.email,
+          leaveRequest.fromDate,
+          leaveRequest.toDate,
+          status,
+          auth.user.name || "Administrator"
+        );
+        if (!emailSent) {
+          emailError = `SMTP failed to send notification email to ${userDoc.email}.`;
+        }
+      } catch (mailErr) {
+        emailSent = false;
+        emailError = mailErr instanceof Error ? mailErr.message : "Email dispatch failed.";
       }
-    } else if (!userDoc?.email) {
+    } else {
       emailError = "Employee has no registered email address.";
     }
 
-    if (userDoc && leaveRequest) {
+    if (userDoc) {
       await recordAuditLog({
         editorId: auth.user.id,
         editorName: auth.user.name || "Administrator",
-        employeeCode: userDoc.employeeCode || userDoc.empCode || "—",
+        employeeCode: employeeCode || "—",
         employeeName: userDoc.name || "Employee",
         date: `${leaveRequest.fromDate} to ${leaveRequest.toDate}`,
         field: `Leave Request (${reqLeaveType})`,
@@ -915,7 +809,17 @@ export async function PATCH(req: NextRequest) {
     }
 
     return NextResponse.json(
-      { message: `Leave request ${status}.`, emailSent, ...(emailError ? { emailError } : {}) },
+      {
+        message: `Leave request ${status}.`,
+        emailSent,
+        ...(emailError ? { emailError } : {}),
+        updatedLeave: {
+          id: leaveId,
+          status,
+          appliedLeaves,
+          appliedAbsent,
+        },
+      },
       { status: 200 }
     );
   } catch (error) {
@@ -946,7 +850,7 @@ export async function DELETE(req: NextRequest) {
     const skipRevert = !!body.skipRevert;
 
     for (const id of ids) {
-      const leave = await getDoc<{ userId: string; fromDate: string; toDate: string; status: string; appliedLeaves?: number; appliedAbsent?: number }>("leaveRequests", id);
+      const leave = await getDoc<{ userId: string; fromDate: string; toDate: string; status: string; appliedLeaves?: number; appliedAbsent?: number }>("leaveRequests", id, true);
 
       if (!leave) continue;
 
