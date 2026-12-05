@@ -3,8 +3,10 @@ import { deleteDoc, getCollection, getDoc, updateDoc } from "@/lib/localdb";
 import { requireAdmin, requireAuth } from "@/lib/authServer";
 import {
   createAndSendOfferLetterForUser,
+  materializeApprovedEmployeeFromOffer,
   purgeExpiredOffers,
 } from "@/lib/offerLetterService";
+import { computeDocumentSealHash } from "@/lib/digitalSignature";
 import { generateInitialPortalPassword } from "@/lib/onboardingSecret";
 import { recordAuditLog } from "@/lib/auditLogger";
 import {
@@ -67,16 +69,21 @@ export async function POST(req: NextRequest) {
     const auth = await requireAdmin(req);
     if (auth.error) return auth.error;
 
-    // Strictly restrict Offer Letter generation & approvals to Krunal only
+    // Strictly restrict Offer Letter generation, edits & approvals to Krunal only
     if (!isKrunalOfferAdmin(auth.user)) {
       return NextResponse.json(
-        { error: "Access denied. Only Krunal can generate Offer Letters." },
+        { error: "Access denied. Only Krunal can manage Offer Letters." },
         { status: 403 }
       );
     }
 
     const body = (await req.json()) as {
-      action?: "create_temp_offer" | "issue" | "admin_approve";
+      action?:
+        | "create_temp_offer"
+        | "update_offer"
+        | "final_approve_employee"
+        | "issue"
+        | "admin_approve";
       userId?: string;
       offerId?: string;
       name?: string;
@@ -97,6 +104,7 @@ export async function POST(req: NextRequest) {
       totalLeaves?: number;
       bankAccount?: string;
       ifscCode?: string;
+      customClauses?: string;
     };
 
     if (body.action === "admin_approve" && body.offerId) {
@@ -115,26 +123,165 @@ export async function POST(req: NextRequest) {
         adminSignatoryTitle: KRUNAL_SIGNATORY_TITLE,
         adminSignatureUrl: sigConfig?.signatureDataUrl || offer.adminSignatureUrl || "",
         adminSignatureCode: sigConfig?.signatureId || offer.adminSignatureCode || "",
-        status: offer.employeeSignedAt ? "signed" : "approved",
         updatedAt: nowIso,
       };
       await updateDoc("offerLetters", offer.id!, updates as Record<string, unknown>);
-      await recordAuditLog({
-        editorId: auth.user.id,
-        editorName: auth.user.name || KRUNAL_SIGNATORY_NAME,
-        employeeCode: offer.temporaryEmployeeId || offer.employeeCode || "—",
-        employeeName: offer.employeeName,
-        date: nowIso.slice(0, 10),
-        field: "Offer Letter Admin Stamp",
-        fromState: offer.status,
-        toState: String(updates.status),
-        changeType: "summary",
-      });
       return NextResponse.json(
         {
           success: true,
           offer: { ...offer, ...updates },
           message: "Offer letter stamped with Krunal's Authorized Signatory seal.",
+        },
+        { status: 200 }
+      );
+    }
+
+    // Krunal edits an Offer Letter (before final approval into Employees)
+    if (body.action === "update_offer" && body.offerId) {
+      const offer = await getDoc<OfferLetterRecord>("offerLetters", body.offerId, true);
+      if (!offer || !offer.id) {
+        return NextResponse.json({ error: "Offer letter not found." }, { status: 404 });
+      }
+      if (offer.status === "signed" && Boolean(offer.userId)) {
+        return NextResponse.json(
+          { error: "This offer is already approved and added to the Employee Portal." },
+          { status: 409 }
+        );
+      }
+
+      const nextName = String(body.name ?? offer.employeeName).trim();
+      const nextEmail = String(body.email ?? offer.employeeEmail).trim().toLowerCase();
+      if (!nextName || !nextEmail) {
+        return NextResponse.json(
+          { error: "Candidate name and email are required." },
+          { status: 400 }
+        );
+      }
+
+      const employmentType =
+        (body.employmentType ?? offer.employmentType) === "intern" ? "intern" : "employee";
+      const basicNum =
+        employmentType === "intern"
+          ? Math.max(
+              0,
+              Math.round(
+                Number(body.stipend ?? body.salary ?? body.basicSalary ?? offer.stipend ?? offer.basicSalary ?? 0) || 0
+              )
+            )
+          : Math.max(0, Math.round(Number(body.basicSalary ?? offer.basicSalary ?? 0) || 0));
+      const hraNum =
+        employmentType === "intern"
+          ? 0
+          : Math.max(0, Math.round(Number(body.hra ?? offer.hra ?? 0) || 0));
+      const otherNum =
+        employmentType === "intern"
+          ? 0
+          : Math.max(0, Math.round(Number(body.otherAllowances ?? offer.otherAllowances ?? 0) || 0));
+      const grossSalary = basicNum + hraNum + otherNum;
+      const annualCtc = grossSalary * 12;
+      const nowIso = new Date().toISOString();
+      const nextDoj = String(body.dateOfJoining ?? offer.dateOfJoining ?? "").trim() || offer.dateOfJoining;
+
+      const updatedSealHash = computeDocumentSealHash({
+        type: "OFFER_LETTER",
+        verificationCode: offer.verificationCode,
+        temporaryEmployeeId: offer.temporaryEmployeeId,
+        refNumber: offer.refNumber,
+        userId: offer.userId || offer.temporaryEmployeeId,
+        employeeEmail: nextEmail,
+        grossSalary,
+        dateOfJoining: nextDoj || "",
+        adminSignatureCode: offer.adminSignatureCode || "",
+      });
+
+      const updates: Partial<OfferLetterRecord> = {
+        employeeName: nextName,
+        employeeEmail: nextEmail,
+        employmentType,
+        designation: String(body.designation ?? offer.designation ?? "").trim(),
+        department: String(body.department ?? offer.department ?? "Nexgen").trim() || "Nexgen",
+        officeLocation: String(body.officeLocation ?? offer.officeLocation ?? "").trim(),
+        candidateAddress: String(body.candidateAddress ?? body.address ?? offer.candidateAddress ?? "").trim(),
+        dateOfJoining: nextDoj,
+        stipend: employmentType === "intern" ? grossSalary : 0,
+        basicSalary: basicNum,
+        hra: hraNum,
+        otherAllowances: otherNum,
+        grossSalary,
+        annualCtc,
+        pendingTotalLeaves:
+          typeof body.totalLeaves === "number" && body.totalLeaves >= 0
+            ? body.totalLeaves
+            : offer.pendingTotalLeaves,
+        pendingBankAccount:
+          typeof body.bankAccount === "string" ? body.bankAccount.trim() : offer.pendingBankAccount,
+        pendingIfscCode:
+          typeof body.ifscCode === "string" ? body.ifscCode.trim().toUpperCase() : offer.pendingIfscCode,
+        customClauses:
+          typeof body.customClauses === "string"
+            ? body.customClauses.trim()
+            : offer.customClauses ?? "",
+        sealHash: updatedSealHash,
+        updatedAt: nowIso,
+      };
+
+      await updateDoc("offerLetters", offer.id, updates as Record<string, unknown>);
+      await recordAuditLog({
+        editorId: auth.user.id,
+        editorName: auth.user.name || KRUNAL_SIGNATORY_NAME,
+        employeeCode: offer.temporaryEmployeeId || offer.employeeCode || "—",
+        employeeName: nextName,
+        date: nowIso.slice(0, 10),
+        field: "Offer Letter Edited",
+        fromState: offer.refNumber || offer.verificationCode,
+        toState: `Updated (${nextName} · CTC Rs.${annualCtc.toLocaleString("en-IN")})`,
+        changeType: "summary",
+      }).catch(() => {});
+
+      const { pendingPasswordEnc: _enc, ...safeUpdated } = {
+        ...offer,
+        ...updates,
+      };
+      return NextResponse.json(
+        {
+          success: true,
+          offer: safeUpdated,
+          message: `Offer Letter (${offer.refNumber || offer.temporaryEmployeeId}) updated successfully.`,
+        },
+        { status: 200 }
+      );
+    }
+
+    // Krunal final approval: ONLY NOW promote candidate_accepted offer into Employee Portal (`users`)
+    if (body.action === "final_approve_employee" && body.offerId) {
+      const offer = await getDoc<OfferLetterRecord>("offerLetters", body.offerId, true);
+      if (!offer || !offer.id) {
+        return NextResponse.json({ error: "Offer letter not found." }, { status: 404 });
+      }
+      if (offer.status === "signed" && Boolean(offer.userId)) {
+        return NextResponse.json(
+          { error: "This candidate has already been approved and added to the Employee Portal." },
+          { status: 409 }
+        );
+      }
+      if (offer.status !== "candidate_accepted" && !offer.employeeSignedAt) {
+        return NextResponse.json(
+          { error: "Candidate has not accepted and signed this Offer Letter yet." },
+          { status: 400 }
+        );
+      }
+
+      const result = await materializeApprovedEmployeeFromOffer({
+        offer,
+        approverName: auth.user.name || KRUNAL_SIGNATORY_NAME,
+      });
+
+      return NextResponse.json(
+        {
+          success: true,
+          offer: result.updatedOffer,
+          activatedCredentials: result.activatedCredentials,
+          message: `Approved! ${result.updatedOffer.employeeName} added to Employee Portal (Code: ${result.activatedCredentials.employeeCode}).`,
         },
         { status: 200 }
       );
@@ -176,7 +323,6 @@ export async function POST(req: NextRequest) {
         (o) =>
           o.status !== "revoked" &&
           o.status !== "signed" &&
-          !o.employeeSignedAt &&
           !isOfferExpired(o) &&
           String(o.employeeEmail ?? "").trim().toLowerCase() === normalizedEmail
       );
@@ -227,11 +373,13 @@ export async function POST(req: NextRequest) {
           totalLeaves: resolvedLeaves,
           bankAccount: String(body.bankAccount ?? "").trim(),
           ifscCode: String(body.ifscCode ?? "").trim().toUpperCase(),
+          customClauses: String(body.customClauses ?? "").trim(),
         },
         adminUser: auth.user,
         initialPassword: generateInitialPortalPassword(),
         officeLocation: String(body.officeLocation ?? "").trim() || undefined,
         candidateAddress: String(body.candidateAddress ?? body.address ?? "").trim() || undefined,
+        customClauses: String(body.customClauses ?? "").trim() || undefined,
         sendEmail: false,
       });
 
@@ -246,7 +394,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (!body.userId) {
-      return NextResponse.json({ error: "userId or action='create_temp_offer' is required." }, { status: 400 });
+      return NextResponse.json({ error: "userId or action is required." }, { status: 400 });
     }
     const targetUser = await getDoc<User>("users", body.userId, true);
     if (!targetUser) {
@@ -258,6 +406,7 @@ export async function POST(req: NextRequest) {
       adminUser: auth.user,
       officeLocation: body.officeLocation,
       candidateAddress: body.candidateAddress,
+      customClauses: body.customClauses,
       sendEmail: false,
     });
     return NextResponse.json(

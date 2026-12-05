@@ -139,7 +139,15 @@ export default function OnboardingPortal() {
     }
   }
 
-  const isSigned = Boolean(offer && (offer.status === "signed" || offer.employeeSignedAt));
+  const isSigned = Boolean(
+    offer &&
+      (offer.status === "signed" ||
+        offer.status === "candidate_accepted" ||
+        offer.employeeSignedAt)
+  );
+  const isFullyApproved = Boolean(
+    offer && offer.status === "signed" && (offer.userId || offer.adminFinalApproved)
+  );
   const isIntern = offer?.employmentType === "intern";
   const issueDate = offer ? (offer.createdAt || "").slice(0, 10) : "";
   const annualCtcDisplay = offer
@@ -365,42 +373,73 @@ export default function OnboardingPortal() {
 
                     <p>Your employment will be subject to the following terms:</p>
 
-                    <ol className="list-decimal pl-8 space-y-1.5 text-[13.5px]">
+                    <ol className="list-decimal pl-8 space-y-1.5 text-[13px]">
                       <li>
-                        <strong>Designation:</strong> {offer.designation || "Associate"}
+                        <strong>Designation &amp; Department:</strong>{" "}
+                        {offer.designation || "Associate"}
+                        {offer.department ? `, ${offer.department} Department` : ""}, based at our{" "}
+                        {offer.officeLocation || DEFAULT_OFFICE_LOCATION} office.
                       </li>
                       <li>
-                        <strong>Date of Joining:</strong> {offer.dateOfJoining}
+                        <strong>Date of Joining:</strong> {offer.dateOfJoining} (Report at 10:00 AM
+                        with original KYC and educational credentials for verification.)
                       </li>
                       <li>
-                        <strong>{isIntern ? "Monthly Stipend:" : "Annual CTC:"}</strong>{" "}
-                        Rs.
-                        {(isIntern
-                          ? Math.round(offer.stipend ?? offer.grossSalary ?? 0)
-                          : annualCtcDisplay
-                        ).toLocaleString("en-IN")}
-                        /-{isIntern ? " per month" : ""}
+                        <strong>
+                          {isIntern ? "Monthly Stipend:" : "Compensation & Annual CTC:"}
+                        </strong>{" "}
+                        {isIntern ? (
+                          <>
+                            Rs.{Math.round(offer.stipend ?? offer.grossSalary ?? 0).toLocaleString("en-IN")}
+                            /- per month (pro-rated as per verified attendance).
+                          </>
+                        ) : (
+                          <>
+                            Rs.{annualCtcDisplay.toLocaleString("en-IN")}/- per annum (Monthly Gross:
+                            Rs.{Math.round(offer.grossSalary || 0).toLocaleString("en-IN")}/- | Basic:
+                            Rs.{Math.round(offer.basicSalary || 0).toLocaleString("en-IN")}/-, HRA:
+                            Rs.{Math.round(offer.hra || 0).toLocaleString("en-IN")}/-, Allowances:
+                            Rs.{Math.round(offer.otherAllowances || 0).toLocaleString("en-IN")}/-).
+                          </>
+                        )}
                       </li>
                       <li>
-                        <strong>Probation Period:</strong> Six months from the date of joining.
+                        <strong>Probation Period:</strong> Six (6) months from the date of joining.
+                        Confirmation shall be subject to satisfactory performance and conduct review.
                       </li>
                       <li>
-                        Your employment will be governed by the company&apos;s policies (Page 2) and
-                        terms mentioned in the appointment letter.
+                        <strong>Working Hours &amp; Biometric Attendance:</strong> Observe standard
+                        office timings and mark daily attendance on the company biometric/HRIS system.
+                        Salary is processed monthly on the 5th subject to TDS / PT.
                       </li>
                       <li>
-                        This offer is valid for five (5) working days from the date of issuance
+                        <strong>Confidentiality &amp; Code of Conduct:</strong> Maintain strict
+                        confidentiality regarding client data, intellectual property, and salary terms,
+                        and abide by all policies detailed on Page 2.
+                      </li>
+                      <li>
+                        <strong>Offer Validity &amp; Final Approval:</strong> Valid for five (5)
+                        working days from issuance
                         {validity?.expiresDateStr ? ` (until ${validity.expiresDateStr})` : ""}.
+                        Employment activation is subject to digital acceptance and final HR signatory
+                        approval.
                       </li>
+                      {offer.customClauses && offer.customClauses.trim() && (
+                        <li>
+                          <strong>Additional Terms:</strong> {offer.customClauses.trim()}
+                        </li>
+                      )}
                     </ol>
 
                     <p>
-                      Kindly sign and return a duplicate copy of this letter as confirmation of your
-                      acceptance.
+                      Kindly review the Company Rules &amp; Policies on Page 2 and submit your
+                      digital acceptance within the validity window as confirmation of your agreement
+                      to these terms.
                     </p>
 
                     <p>
-                      We welcome you to our organization and wish you a successful career with us.
+                      We are delighted to welcome you to our organization and look forward to a
+                      mutually rewarding and successful professional journey with us.
                     </p>
 
                     <div className="pt-5 space-y-6">
@@ -472,6 +511,25 @@ export default function OnboardingPortal() {
                       ))}
                     </div>
 
+                    <div className="pt-3 border-t border-slate-300 space-y-1.5 text-[13px]">
+                      <div className="font-bold">Candidate Declaration &amp; Policy Acceptance</div>
+                      <p className="italic">
+                        {isSigned
+                          ? `I have read and accepted the Company Rules & Code of Conduct above. Digitally signed by ${signedName || offer.employeeName}.`
+                          : "I hereby confirm that I have read, understood, and agree to abide by the above Company Rules & Policies."}
+                      </p>
+                      <div className="pt-1">
+                        <strong>Issued By:</strong>{" "}
+                        {offer.adminSignatoryName || "Krunal Mistry"} (
+                        {offer.adminSignatoryTitle || "Authorized Signatory"})
+                      </div>
+                      <div>
+                        <strong>Offered Role / Designation:</strong>{" "}
+                        {offer.designation || "Associate"}
+                        {offer.department ? ` (${offer.department})` : ""}
+                      </div>
+                    </div>
+
                     <div className="pt-4 border-t border-slate-200 flex items-center justify-between text-[11px] font-sans text-slate-500">
                       <span>Page 2 &bull; Company Rules</span>
                       <span className="font-bold text-[#121214]">{NEXGEN_ENTITY_NAME}</span>
@@ -483,16 +541,40 @@ export default function OnboardingPortal() {
 
             {/* Step 3: Submit Details & Signature */}
             {submitMsg || isSigned ? (
-              <div className="bg-emerald-50 border border-emerald-200 rounded-3xl p-6 sm:p-8 text-center space-y-3">
-                <div className="inline-flex w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 items-center justify-center text-xl font-bold">
+              <div
+                className={`border rounded-3xl p-6 sm:p-8 text-center space-y-3 ${
+                  isFullyApproved
+                    ? "bg-emerald-50 border-emerald-200"
+                    : "bg-blue-50 border-blue-200"
+                }`}
+              >
+                <div
+                  className={`inline-flex w-12 h-12 rounded-2xl items-center justify-center text-xl font-bold ${
+                    isFullyApproved
+                      ? "bg-emerald-100 text-emerald-700"
+                      : "bg-blue-100 text-blue-700"
+                  }`}
+                >
                   ✓
                 </div>
-                <h3 className="text-lg sm:text-xl font-extrabold text-emerald-900">
-                  Offer Accepted &amp; Onboarding Completed!
+                <h3
+                  className={`text-lg sm:text-xl font-extrabold ${
+                    isFullyApproved ? "text-emerald-900" : "text-blue-900"
+                  }`}
+                >
+                  {isFullyApproved
+                    ? "Approved & Active in Employee Portal!"
+                    : "Signed Offer Submitted — Awaiting HR Approval!"}
                 </h3>
-                <p className="text-xs sm:text-sm text-emerald-800 max-w-xl mx-auto">
+                <p
+                  className={`text-xs sm:text-sm max-w-xl mx-auto ${
+                    isFullyApproved ? "text-emerald-800" : "text-blue-800"
+                  }`}
+                >
                   {submitMsg ||
-                    `Your Offer Letter (${offer.temporaryEmployeeId || offer.verificationCode}) has been accepted & digitally signed. Your Employee Portal profile is now active.`}
+                    (isFullyApproved
+                      ? `Your Offer Letter has been approved by Krunal Mistry and your Employee Portal account (${offer.employeeCode || offer.employeeEmail}) is active.`
+                      : `Thank you! Your signed Offer Letter has been submitted for final approval by Krunal Mistry in the Admin Panel. Once approved, you will be added to the Employee Portal.`)}
                 </p>
                 {activatedCredentials && (
                   <div className="max-w-md mx-auto rounded-2xl bg-white border border-emerald-200 p-4 text-left text-xs space-y-1.5 shadow-sm">

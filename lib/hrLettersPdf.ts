@@ -697,52 +697,74 @@ export async function createOfferLetterPdfBytes(
   });
   y -= 18;
 
-  // Classic Numbered Terms List (no Temp ID printed on offer letter)
+  // Comprehensive Corporate Terms & Offer Matter (Page 1)
+  const monthlyGrossAmt = Math.round(Number(offer.grossSalary) || 0);
+  const basicAmt = Math.round(Number(offer.basicSalary) || 0);
+  const hraAmt = Math.round(Number(offer.hra) || 0);
+  const otherAmt = Math.round(Number(offer.otherAllowances) || 0);
   const listItems: Array<{ num: string; label: string; value: string }> = [
     {
       num: "1.",
-      label: "Designation:",
-      value: designation + (offer.department ? ` (${offer.department})` : ""),
+      label: "Designation & Department:",
+      value: `${designation}${offer.department ? `, ${offer.department} Department` : ""}, based at our ${officeLocation} office.`,
     },
     {
       num: "2.",
       label: "Date of Joining:",
-      value: dojDisplay,
+      value: `${dojDisplay} (You are requested to report at 10:00 AM with original KYC and educational credentials for verification.)`,
     },
     isIntern
       ? {
           num: "3.",
           label: "Monthly Stipend:",
-          value: `Rs.${monthlyStipend.toLocaleString("en-IN")}/- per month`,
+          value: `Rs.${monthlyStipend.toLocaleString("en-IN")}/- per month (pro-rated as per verified attendance).`,
         }
       : {
           num: "3.",
-          label: "Annual CTC:",
-          value: `Rs.${annualCtcAmt.toLocaleString("en-IN")}/-`,
+          label: "Compensation & Annual CTC:",
+          value: `Rs.${annualCtcAmt.toLocaleString("en-IN")}/- per annum (Monthly Gross: Rs.${monthlyGrossAmt.toLocaleString("en-IN")}/- | Basic: Rs.${basicAmt.toLocaleString("en-IN")}/-, HRA: Rs.${hraAmt.toLocaleString("en-IN")}/-, Allowances: Rs.${otherAmt.toLocaleString("en-IN")}/-).`,
         },
     {
       num: "4.",
       label: "Probation Period:",
-      value: "Six months from the date of joining.",
+      value:
+        "Six (6) months from the date of joining. Confirmation of regular employment shall be subject to satisfactory performance, punctuality, and conduct review.",
     },
     {
       num: "5.",
-      label: "Terms:",
+      label: "Working Hours & Biometric Attendance:",
       value:
-        "Your employment will be governed by the company's policies (attached on Page 2) and terms mentioned in the appointment letter.",
+        "You will adhere to assigned office timings and record daily attendance on the company biometric/HRIS system. Salary is processed on the 5th of each following month subject to applicable statutory deductions (TDS / PT).",
     },
     {
       num: "6.",
-      label: "Offer Validity:",
-      value: `This offer is valid for ${validDays} working days from the date of issuance (until ${expiryDateDisplay}).`,
+      label: "Confidentiality & Code of Conduct:",
+      value:
+        "You shall maintain strict confidentiality regarding client data, pricing, intellectual property, and salary terms during and after service, and abide by all company policies detailed on Page 2.",
+    },
+    {
+      num: "7.",
+      label: "Offer Validity & Final Approval:",
+      value: `This offer remains valid for ${validDays} working days from issuance (until ${expiryDateDisplay}). Employment activation is subject to digital acceptance and final HR signatory approval.`,
     },
   ];
 
-  const numX = lx + 18;
-  const itemTextX = lx + 36;
-  const itemMaxW = textW - 38;
+  if (offer.customClauses && offer.customClauses.trim()) {
+    listItems.push({
+      num: "8.",
+      label: "Additional Terms:",
+      value: offer.customClauses.trim(),
+    });
+  }
+
+  const numX = lx + 16;
+  const itemTextX = lx + 34;
+  const itemMaxW = textW - 36;
+  const bodySize = offer.customClauses?.trim() ? 9.8 : 10.1;
+  const bodyLead = offer.customClauses?.trim() ? 13 : 13.5;
+
   for (const item of listItems) {
-    page1.drawText(item.num, { x: numX, y, size: 10.6, font: bold, color: COLOR_INK });
+    page1.drawText(item.num, { x: numX, y, size: bodySize, font: bold, color: COLOR_INK });
     y = drawRichRuns(
       page1,
       [
@@ -752,49 +774,49 @@ export async function createOfferLetterPdfBytes(
       itemTextX,
       y,
       itemMaxW,
-      10.6,
+      bodySize,
       COLOR_INK,
-      14.5
+      bodyLead
     );
-    y -= 2;
+    y -= 1.5;
   }
 
-  y -= 10;
+  y -= 8;
   y = drawWrappedText(
     page1,
-    "Kindly sign and return a duplicate copy of this letter as confirmation of your acceptance.",
+    "Kindly review the Company Rules & Policies on Page 2 and submit your digital acceptance within the validity window as confirmation of your agreement to these terms.",
     lx,
     y,
     textW,
-    { measure: (s) => regular.widthOfTextAtSize(s, 10.6), ref: regular },
-    10.6,
+    { measure: (s) => regular.widthOfTextAtSize(s, bodySize), ref: regular },
+    bodySize,
     COLOR_INK,
-    14.5
+    bodyLead
   );
-  y -= 6;
+  y -= 4;
   y = drawWrappedText(
     page1,
-    "We welcome you to our organization and wish you a successful career with us.",
+    "We are delighted to welcome you to our organization and look forward to a mutually rewarding and successful professional journey with us.",
     lx,
     y,
     textW,
-    { measure: (s) => regular.widthOfTextAtSize(s, 10.6), ref: regular },
-    10.6,
+    { measure: (s) => regular.widthOfTextAtSize(s, bodySize), ref: regular },
+    bodySize,
     COLOR_INK,
-    14.5
+    bodyLead
   );
 
-  // Authorized Signatory Block — real Krunal signature + real Nexgen Mumbai stamp (Offer Letter only)
-  y = Math.min(y - 20, 270);
+  // Authorized Signatory Block — directly follows the closing paragraph (zero forced vertical gap)
+  y -= 16;
   page1.drawText(pdfSafe(`For ${NEXGEN_ENTITY_NAME}`), {
     x: lx,
     y,
-    size: 10.8,
+    size: 10.6,
     font: bold,
     color: COLOR_INK,
   });
 
-  const stampCenterY = y - 33;
+  const stampCenterY = y - 30;
   const realKrunalSigBytes = readPublicAssetBytes("krunal-signature.png");
   const realStampBytes = readPublicAssetBytes("nexgen-stamp.png");
 
@@ -802,7 +824,7 @@ export async function createOfferLetterPdfBytes(
   if (realKrunalSigBytes) {
     try {
       const krunalImg = await doc.embedPng(realKrunalSigBytes);
-      const dims = krunalImg.scaleToFit(70, 50);
+      const dims = krunalImg.scaleToFit(68, 48);
       page1.drawImage(krunalImg, {
         x: lx,
         y: stampCenterY - dims.height / 2,
@@ -839,7 +861,7 @@ export async function createOfferLetterPdfBytes(
   if (realStampBytes) {
     try {
       const stampImg = await doc.embedPng(realStampBytes);
-      const sDims = stampImg.scaleToFit(54, 54);
+      const sDims = stampImg.scaleToFit(52, 52);
       page1.drawImage(stampImg, {
         x: lx + 28,
         y: stampCenterY - sDims.height / 2 + 2,
@@ -855,29 +877,29 @@ export async function createOfferLetterPdfBytes(
     drawCompanyRubberStamp(page1, { regular: hdrRegular, bold: hdrBold }, lx + 72, stampCenterY);
   }
 
-  y -= 68;
+  y -= 62;
   page1.drawText(pdfSafe(offer.adminSignatoryName || KRUNAL_SIGNATORY_NAME), {
     x: lx,
     y,
-    size: 10.8,
+    size: 10.6,
     font: bold,
     color: COLOR_INK,
   });
-  y -= 13;
+  y -= 12.5;
   page1.drawText(pdfSafe(offer.adminSignatoryTitle || KRUNAL_SIGNATORY_TITLE), {
     x: lx,
     y,
-    size: 10.4,
+    size: 10.2,
     font: italic,
     color: COLOR_INK,
   });
 
-  // Candidate Acceptance Block (exact classic layout matching company sample)
-  y -= 28;
+  // Candidate Acceptance Block placed beside/below Signatory safely above footer
+  y -= 20;
   page1.drawText("Candidate Acceptance", {
     x: lx,
     y,
-    size: 10.8,
+    size: 10.5,
     font: bold,
     color: COLOR_INK,
   });
@@ -885,45 +907,45 @@ export async function createOfferLetterPdfBytes(
   if (isSigned) {
     const empSigImg = await embedSignatureImage(doc, offer.employeeSignatureDataUrl);
     if (empSigImg) {
-      const dims = empSigImg.scaleToFit(140, 26);
+      const dims = empSigImg.scaleToFit(135, 24);
       page1.drawImage(empSigImg, {
         x: lx + 64,
-        y: y - 28,
+        y: y - 24,
         width: dims.width,
         height: dims.height,
       });
     }
-    y -= 28;
+    y -= 24;
     page1.drawText("Signature: __________________________", {
       x: lx,
       y,
-      size: 10.5,
+      size: 10.2,
       font: regular,
       color: COLOR_INK,
     });
     page1.drawText(
       pdfSafe(`(${offer.employeeSignatureName || offer.employeeName})`),
-      { x: lx + 215, y, size: 9.5, font: italic, color: COLOR_SLATE }
+      { x: lx + 215, y, size: 9.2, font: italic, color: COLOR_SLATE }
     );
-    y -= 16;
+    y -= 14;
     page1.drawText(
       pdfSafe(`Date: ${formatDigitalTimestampIst(offer.employeeSignedAt)}`),
-      { x: lx, y, size: 10.5, font: regular, color: COLOR_INK }
+      { x: lx, y, size: 10.2, font: regular, color: COLOR_INK }
     );
   } else {
-    y -= 22;
+    y -= 18;
     page1.drawText("Signature: ___________________________", {
       x: lx,
       y,
-      size: 10.5,
+      size: 10.2,
       font: regular,
       color: COLOR_INK,
     });
-    y -= 15;
+    y -= 14;
     page1.drawText("Date: _______________________________", {
       x: lx,
       y,
-      size: 10.5,
+      size: 10.2,
       font: regular,
       color: COLOR_INK,
     });
@@ -931,7 +953,7 @@ export async function createOfferLetterPdfBytes(
 
   // =====================================================================
   // PAGE 2: COMPANY RULES, POLICIES & CODE OF CONDUCT
-  // (Classic serif matching Page 1; Nexgen name in footer only)
+  // (Classic serif matching Page 1; bottom designation right after last policy paragraph)
   // =====================================================================
   const page2 = doc.addPage([PAGE_W, PAGE_H]);
   await drawOfficialDroxcareLetterhead(
@@ -990,21 +1012,23 @@ export async function createOfferLetterPdfBytes(
     y2 -= 12;
   }
 
-  y2 = Math.min(y2 - 8, 136);
+  // Placed directly after the last policy paragraph ends (keeping Designation & Acceptance right below)
+  y2 -= 10;
   page2.drawLine({
-    start: { x: lx, y: y2 + 10 },
-    end: { x: PAGE_W - MARGIN - 6, y: y2 + 10 },
+    start: { x: lx, y: y2 + 6 },
+    end: { x: PAGE_W - MARGIN - 6, y: y2 + 6 },
     thickness: 0.6,
     color: COLOR_BORDER,
   });
-  page2.drawText("Candidate Declaration & Rules Acceptance", {
+  y2 -= 8;
+  page2.drawText("Candidate Declaration & Policy Acceptance", {
     x: lx,
-    y: y2 - 4,
+    y: y2,
     size: 10.5,
     font: bold,
     color: COLOR_INK,
   });
-  y2 -= 19;
+  y2 -= 15;
   y2 = drawWrappedText(
     page2,
     isSigned
@@ -1018,15 +1042,30 @@ export async function createOfferLetterPdfBytes(
     COLOR_INK,
     13
   );
+  y2 -= 14;
+  page2.drawText(
+    pdfSafe(`Issued By: ${offer.adminSignatoryName || KRUNAL_SIGNATORY_NAME} (${offer.adminSignatoryTitle || KRUNAL_SIGNATORY_TITLE})`),
+    { x: lx, y: y2, size: 9.8, font: bold, color: COLOR_INK }
+  );
+  y2 -= 14;
+  page2.drawText(
+    pdfSafe(`Offered Role / Designation: ${designation}${offer.department ? ` (${offer.department})` : ""}`),
+    { x: lx, y: y2, size: 9.8, font: regular, color: COLOR_INK }
+  );
+  y2 -= 18;
   if (!isSigned) {
-    y2 -= 10;
-    page2.drawText("Signature: ___________________________          Date: ______________________", {
+    page2.drawText("Candidate Signature: _______________________          Date: ______________________", {
       x: lx,
       y: y2,
       size: 10,
       font: regular,
       color: COLOR_INK,
     });
+  } else {
+    page2.drawText(
+      pdfSafe(`Accepted By: ${offer.employeeSignatureName || offer.employeeName}   |   Status: Digitally Signed`),
+      { x: lx, y: y2, size: 9.8, font: bold, color: COLOR_SLATE }
+    );
   }
 
   return await doc.save();

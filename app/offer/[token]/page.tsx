@@ -291,19 +291,37 @@ export default function OfferSignPage() {
             </div>
 
             {/* Sign or Signed Confirmation Card */}
-            {offer.status === "signed" && offer.employeeSignedAt ? (
-              <div className="bg-emerald-50 border border-emerald-200 rounded-3xl p-6 sm:p-8 space-y-4">
+            {(offer.status === "signed" ||
+              offer.status === "candidate_accepted" ||
+              offer.employeeSignedAt) ? (
+              <div
+                className={`border rounded-3xl p-6 sm:p-8 space-y-4 ${
+                  offer.status === "signed" && (offer.userId || offer.adminFinalApproved)
+                    ? "bg-emerald-50 border-emerald-200"
+                    : "bg-blue-50 border-blue-200"
+                }`}
+              >
                 <div className="flex items-center justify-between flex-wrap gap-3">
                   <div>
-                    <h3 className="text-lg font-extrabold text-emerald-900">
-                      ✓ Done! Offer Letter Signed &amp; Account Activated
+                    <h3
+                      className={`text-lg font-extrabold ${
+                        offer.status === "signed" && (offer.userId || offer.adminFinalApproved)
+                          ? "text-emerald-900"
+                          : "text-blue-900"
+                      }`}
+                    >
+                      {offer.status === "signed" && (offer.userId || offer.adminFinalApproved)
+                        ? "✓ Approved & Active in Employee Portal"
+                        : "✓ Signed! Awaiting HR Final Approval"}
                     </h3>
-                    <p className="text-xs text-emerald-700 mt-0.5">
+                    <p className="text-xs text-slate-700 mt-0.5">
                       Signed by <strong>{offer.employeeSignatureName}</strong> on{" "}
-                      {offer.employeeSignedAt.slice(0, 19).replace("T", " ")} UTC
+                      {offer.employeeSignedAt?.slice(0, 19).replace("T", " ")} UTC
                     </p>
-                    <p className="text-xs text-emerald-800 mt-1 font-medium">
-                      Your Employee Portal account is now active for <strong>{offer.employeeEmail}</strong>.
+                    <p className="text-xs text-slate-700 mt-1 font-medium">
+                      {offer.status === "signed" && (offer.userId || offer.adminFinalApproved)
+                        ? `Your Employee Portal account is now active for ${offer.employeeEmail}.`
+                        : "Your signed acceptance is waiting for Krunal Mistry to approve in the Admin Panel before Employee Portal activation."}
                     </p>
                   </div>
                   {offer.employeeSignatureDataUrl && (

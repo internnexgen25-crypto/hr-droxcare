@@ -228,7 +228,12 @@ export interface DigitalSignatureConfig {
   updatedBy: string;
 }
 
-export type OfferLetterStatus = "pending_signature" | "signed" | "approved" | "revoked";
+export type OfferLetterStatus =
+  | "pending_signature"
+  | "candidate_accepted"
+  | "signed"
+  | "approved"
+  | "revoked";
 
 export interface OfferLetterRecord {
   id?: string;
@@ -258,12 +263,16 @@ export interface OfferLetterRecord {
   pendingTotalLeaves?: number;
   pendingBankAccount?: string;
   pendingIfscCode?: string;
+  customClauses?: string;
   status: OfferLetterStatus;
   verificationCode: string;
   sealHash: string;
   signToken: string;
   adminApprovedBy: string;
   adminApprovedAt: string;
+  adminFinalApproved?: boolean;
+  adminFinalApprovedBy?: string;
+  adminFinalApprovedAt?: string;
   adminSignatoryName?: string;
   adminSignatoryTitle?: string;
   adminSignatureUrl?: string;

@@ -965,10 +965,14 @@ console.log("[PASS] leave quota & exhaustion capping tests");
         new Date("2026-12-11T18:35:00Z")
       ) === true &&
       offerValidMod.isOfferExpired(
+        { status: "candidate_accepted", employeeSignedAt: "2026-12-05T05:00:00Z", expiresAt: exp5.toISOString() },
+        new Date("2026-12-20T00:00:00Z")
+      ) === false &&
+      offerValidMod.isOfferExpired(
         { status: "signed", employeeSignedAt: "2026-12-05T05:00:00Z", expiresAt: exp5.toISOString() },
         new Date("2026-12-20T00:00:00Z")
       ) === false,
-    "Expected unsigned offers past 5 working days to be marked expired while signed offers never expire"
+    "Expected unsigned offers past 5 working days to be marked expired while candidate-accepted and signed offers never expire"
   );
   const yr = new Date().getFullYear();
   const nextTemp = offerSvcMod.generateTemporaryEmployeeId(
@@ -983,6 +987,7 @@ console.log("[PASS] leave quota & exhaustion capping tests");
 
   const signRouteSrc = fs.readFileSync(path.join(process.cwd(), "app", "api", "offers", "sign", "route.ts"), "utf8");
   const offersRouteSrc = fs.readFileSync(path.join(process.cwd(), "app", "api", "offers", "route.ts"), "utf8");
+  const offerSvcSrc = fs.readFileSync(path.join(process.cwd(), "lib", "offerLetterService.ts"), "utf8");
   const onboardCompSrc = fs.readFileSync(path.join(process.cwd(), "app", "components", "OnboardingPortal.tsx"), "utf8");
   const signupPageSrc = fs.readFileSync(path.join(process.cwd(), "app", "signup", "page.tsx"), "utf8");
   const hrPdfSrc = fs.readFileSync(path.join(process.cwd(), "lib", "hrLettersPdf.ts"), "utf8");
@@ -996,16 +1001,19 @@ console.log("[PASS] leave quota & exhaustion capping tests");
       fs.existsSync(path.join(process.cwd(), "public", "nexgen-stamp.png")) &&
       offersRouteSrc.includes("isKrunalOfferAdmin") &&
       offersRouteSrc.includes("create_temp_offer") &&
+      offersRouteSrc.includes("update_offer") &&
+      offersRouteSrc.includes("final_approve_employee") &&
       offersRouteSrc.includes("sendEmail: false") &&
-      signRouteSrc.includes('addDoc("users"') &&
-      signRouteSrc.includes("activatedCredentials") &&
-      signRouteSrc.includes("offerSigned: true") &&
+      signRouteSrc.includes("candidate_accepted") &&
+      !signRouteSrc.includes('addDoc("users"') &&
+      offerSvcSrc.includes("materializeApprovedEmployeeFromOffer") &&
+      offerSvcSrc.includes('addDoc("users"') &&
       signupPageSrc.includes("OnboardingPortal") &&
       onboardCompSrc.includes("Temporary Employee ID") &&
       hrPdfSrc.includes("nexgen-stamp.png") &&
       hrPdfSrc.includes("krunal-signature.png") &&
       offerValidSrc.includes("NEXGEN CONSUMER ELECTRONIC SERVICES PVT. LTD."),
-    "Expected Krunal-only Offer generation without emails, real stamp/sign PNGs, and Temp-to-Employee onboarding separation"
+    "Expected Krunal-only Offer Edit + Candidate Sign -> HR Final Approve-to-Employee workflow"
   );
   console.log("[PASS] offer onboarding, Temp ID, 5-working-day expiry & 2-page PDF tests");
 

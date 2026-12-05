@@ -4,7 +4,14 @@ import { computeDocumentSealHash, generateVerificationCode } from "@/lib/digital
 import { createOfferLetterPdfBytes } from "@/lib/hrLettersPdf";
 import { sendOfferLetterEmail } from "@/lib/emailService";
 import { resolveSalaryConfig } from "@/lib/salaryBreakdown";
-import { encryptPendingPassword } from "@/lib/onboardingSecret";
+import {
+  decryptPendingPassword,
+  encryptPendingPassword,
+  generateInitialPortalPassword,
+} from "@/lib/onboardingSecret";
+import { hashPassword } from "@/lib/password";
+import { collectAllEmployeeCodes, generateNextEmployeeCode } from "@/lib/employeeCode";
+import { ensurePayslipsForAllEmployees } from "@/lib/payroll";
 import { recordAuditLog } from "@/lib/auditLogger";
 import {
   DEFAULT_OFFER_VALIDITY_WORKING_DAYS,
@@ -179,6 +186,7 @@ export interface OfferCandidateInput {
   totalLeaves?: number;
   bankAccount?: string;
   ifscCode?: string;
+  customClauses?: string;
 }
 
 /**
@@ -192,6 +200,7 @@ export async function createAndSendOfferLetterForUser(params: {
   initialPassword?: string;
   officeLocation?: string;
   candidateAddress?: string;
+  customClauses?: string;
   sendEmail?: boolean;
 }): Promise<{
   offer: OfferLetterRecord;
@@ -272,6 +281,9 @@ export async function createAndSendOfferLetterForUser(params: {
           pendingIfscCode: user.ifscCode || "",
         }
       : {}),
+    ...(params.customClauses?.trim() || user.customClauses?.trim()
+      ? { customClauses: (params.customClauses ?? user.customClauses ?? "").trim() }
+      : {}),
     status: "pending_signature",
     verificationCode,
     sealHash,
@@ -351,5 +363,188 @@ export async function createAndSendOfferLetterForUser(params: {
     offer: { ...safeOffer, id: offerId },
     emailSent: emailRes.success,
     emailError: emailRes.error,
+  };
+}
+
+/**
+ * Promotes a candidate-accepted Offer Letter into a permanent Employee Portal account
+ * (`users` + Attendance + Payroll) ONLY AFTER Krunal clicks Approve in the Admin Panel.
+ */
+export async function materializeApprovedEmployeeFromOffer(params: {
+  offer: OfferLetterRecord;
+  approverName?: string;
+}): Promise<{
+  updatedOffer: OfferLetterRecord;
+  activatedCredentials: {
+    email: string;
+    password: string;
+    employeeCode: string;
+  };
+}> {
+  const { offer, approverName } = params;
+  if (!offer.id) {
+    throw new Error("Offer ID is missing.");
+  }
+
+  const plainPassword =
+    decryptPendingPassword(offer.pendingPasswordEnc) || generateInitialPortalPassword();
+  const nowIso = new Date().toISOString();
+  const emailNorm = String(offer.employeeEmail ?? "").trim().toLowerCase();
+
+  let resolvedUserId = offer.userId?.trim() || "";
+  let resolvedEmpCode = offer.employeeCode?.trim() || "";
+
+  if (!resolvedUserId) {
+    const allUsers = await getCollection<User>("users", undefined, true);
+    const existingByEmail = allUsers.find(
+      (u) => String(u.email ?? "").trim().toLowerCase() === emailNorm
+    );
+
+    if (existingByEmail) {
+      resolvedUserId = existingByEmail.id;
+      resolvedEmpCode = existingByEmail.employeeCode || resolvedEmpCode;
+      await updateDoc("users", resolvedUserId, {
+        password: hashPassword(plainPassword),
+        offerSigned: true,
+        ...(offer.candidateAddress ? { address: offer.candidateAddress } : {}),
+        ...(offer.officeLocation ? { officeLocation: offer.officeLocation } : {}),
+        updatedAt: nowIso,
+      }).catch(() => {});
+    } else {
+      const monthlyAtt = await getCollection<{ records?: Array<{ employeeCode?: string }> }>(
+        "monthlyAttendance"
+      ).catch(() => []);
+      const existingCodes = collectAllEmployeeCodes({
+        users: allUsers,
+        monthlyAttendance: monthlyAtt,
+      });
+      const employmentType = offer.employmentType === "intern" ? "intern" : "employee";
+      const role = offer.pendingRole === "admin" ? "admin" : "employee";
+
+      if (
+        !resolvedEmpCode ||
+        resolvedEmpCode === "—" ||
+        resolvedEmpCode.toUpperCase() === "AUTO" ||
+        existingCodes.has(resolvedEmpCode.toLowerCase())
+      ) {
+        resolvedEmpCode = generateNextEmployeeCode({
+          existingCodes,
+          employmentType,
+          role,
+        });
+      }
+
+      const policiesDoc = await getDoc<{ annualLeaves?: number }>("policies", "default").catch(
+        () => null
+      );
+      const defaultLeaves =
+        typeof policiesDoc?.annualLeaves === "number" && policiesDoc.annualLeaves > 0
+          ? policiesDoc.annualLeaves
+          : 22;
+      const resolvedLeaves =
+        typeof offer.pendingTotalLeaves === "number" && offer.pendingTotalLeaves >= 0
+          ? offer.pendingTotalLeaves
+          : defaultLeaves;
+
+      try {
+        const deletedAccounts = await getCollection<{ id: string; email: string }>(
+          "deletedAccounts"
+        );
+        for (const d of deletedAccounts) {
+          if (String(d.email ?? "").trim().toLowerCase() === emailNorm) {
+            await deleteDoc("deletedAccounts", d.id);
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      const newUserDoc: Record<string, unknown> = {
+        name: offer.employeeName,
+        employeeCode: resolvedEmpCode,
+        empCode: resolvedEmpCode,
+        temporaryEmployeeId: offer.temporaryEmployeeId || "",
+        email: emailNorm,
+        password: hashPassword(plainPassword),
+        role,
+        employmentType,
+        ...(employmentType === "intern" ? { stipend: offer.stipend ?? offer.grossSalary } : {}),
+        ...(offer.candidateAddress ? { address: offer.candidateAddress } : {}),
+        ...(offer.officeLocation ? { officeLocation: offer.officeLocation } : {}),
+        offerSigned: true,
+        dateOfJoining: offer.dateOfJoining || nowIso.slice(0, 10),
+        doj: offer.dateOfJoining || nowIso.slice(0, 10),
+        designation: offer.designation || "",
+        department: offer.department || "Nexgen",
+        bankAccount: offer.pendingBankAccount || "",
+        ifscCode: offer.pendingIfscCode || "",
+        basicSalary: offer.basicSalary,
+        basic: offer.basicSalary,
+        hra: offer.hra,
+        otherAllowances: offer.otherAllowances,
+        other: offer.otherAllowances,
+        salary: offer.grossSalary,
+        totalLeaves: resolvedLeaves,
+        leavesTaken: 0,
+        absentDays: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      resolvedUserId = await addDoc("users", newUserDoc);
+
+      try {
+        await ensurePayslipsForAllEmployees();
+      } catch (attErr) {
+        console.warn("Could not sync newly approved employee with payslips:", attErr);
+      }
+    }
+  } else {
+    await updateDoc("users", resolvedUserId, {
+      password: hashPassword(plainPassword),
+      offerSigned: true,
+      updatedAt: nowIso,
+    }).catch(() => {});
+  }
+
+  const finalUpdates: Partial<OfferLetterRecord> = {
+    userId: resolvedUserId,
+    isPendingCandidate: false,
+    employeeCode: resolvedEmpCode || offer.employeeCode,
+    status: "signed",
+    adminFinalApproved: true,
+    adminFinalApprovedBy: approverName || KRUNAL_SIGNATORY_NAME,
+    adminFinalApprovedAt: nowIso,
+    pendingPasswordEnc: "",
+    credentialsEmailSent: false,
+    updatedAt: nowIso,
+  };
+
+  await updateDoc("offerLetters", offer.id, finalUpdates as Record<string, unknown>);
+
+  await recordAuditLog({
+    editorId: resolvedUserId,
+    editorName: approverName || KRUNAL_SIGNATORY_NAME,
+    employeeCode: resolvedEmpCode || offer.temporaryEmployeeId || "—",
+    employeeName: offer.employeeName,
+    date: nowIso.slice(0, 10),
+    field: "Offer Approved & Added to Employee Portal",
+    fromState: `candidate_accepted (${offer.temporaryEmployeeId || "temp"})`,
+    toState: `employee active (${resolvedEmpCode})`,
+    changeType: "summary",
+  }).catch(() => {});
+
+  const { pendingPasswordEnc: _enc, ...restOffer } = {
+    ...offer,
+    ...finalUpdates,
+  };
+
+  return {
+    updatedOffer: restOffer,
+    activatedCredentials: {
+      email: offer.employeeEmail,
+      password: plainPassword,
+      employeeCode: resolvedEmpCode || offer.employeeCode || "—",
+    },
   };
 }

@@ -1,17 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { addDoc, deleteDoc, getCollection, getDoc, updateDoc } from "@/lib/localdb";
+import { getCollection, updateDoc } from "@/lib/localdb";
 import { isValidSignatureDataUrl } from "@/lib/digitalSignature";
 import { purgeExpiredOffers } from "@/lib/offerLetterService";
 import { getRemainingWorkingDaysInfo, isOfferExpired } from "@/lib/offerValidity";
-import {
-  decryptPendingPassword,
-  generateInitialPortalPassword,
-} from "@/lib/onboardingSecret";
-import { hashPassword } from "@/lib/password";
-import { collectAllEmployeeCodes, generateNextEmployeeCode } from "@/lib/employeeCode";
-import { ensurePayslipsForAllEmployees } from "@/lib/payroll";
 import { recordAuditLog } from "@/lib/auditLogger";
-import type { OfferLetterRecord, User } from "@/lib/types";
+import type { OfferLetterRecord } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -68,7 +61,6 @@ export async function POST(req: NextRequest) {
     const token = String(body.token ?? "").trim();
     const signedName = String(body.signedName ?? "").trim();
     const candidateAddress = String(body.candidateAddress ?? "").trim();
-    const phone = String(body.phone ?? "").trim();
     const signatureDataUrl = String(body.signatureDataUrl ?? "").trim();
 
     if (!token) {
@@ -98,10 +90,20 @@ export async function POST(req: NextRequest) {
         { status: 404 }
       );
     }
-    if (offer.status === "signed" && offer.employeeSignedAt) {
+    if (offer.status === "signed" && offer.userId) {
       return NextResponse.json(
         {
-          error: "This offer letter has already been approved and signed.",
+          error: "This offer letter is already signed, approved, and active in the Employee Portal.",
+          offer: sanitizeOfferForClient(offer),
+        },
+        { status: 409 }
+      );
+    }
+    if (offer.status === "candidate_accepted" || Boolean(offer.employeeSignedAt)) {
+      return NextResponse.json(
+        {
+          error:
+            "Your signature is already submitted and is awaiting final approval by Krunal Mistry.",
           offer: sanitizeOfferForClient(offer),
         },
         { status: 409 }
@@ -124,194 +126,52 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const plainPassword =
-      decryptPendingPassword(offer.pendingPasswordEnc) || generateInitialPortalPassword();
     const nowIso = new Date().toISOString();
 
-    let resolvedUserId = offer.userId?.trim() || "";
-    let resolvedEmpCode = offer.employeeCode?.trim() || "";
-
-    if (!resolvedUserId) {
-      // Materialize permanent employee in `users` ONLY NOW upon candidate offer acceptance!
-      const allUsers = await getCollection<User>("users", undefined, true);
-      const emailNorm = String(offer.employeeEmail ?? "").trim().toLowerCase();
-      const existingByEmail = allUsers.find(
-        (u) => String(u.email ?? "").trim().toLowerCase() === emailNorm
-      );
-
-      if (existingByEmail) {
-        resolvedUserId = existingByEmail.id;
-        resolvedEmpCode = existingByEmail.employeeCode || resolvedEmpCode;
-        await updateDoc("users", resolvedUserId, {
-          password: hashPassword(plainPassword),
-          offerSigned: true,
-          ...(candidateAddress ? { address: candidateAddress } : {}),
-          ...(phone ? { phone } : {}),
-          updatedAt: nowIso,
-        }).catch(() => {});
-      } else {
-        const monthlyAtt = await getCollection<{ records?: Array<{ employeeCode?: string }> }>(
-          "monthlyAttendance"
-        ).catch(() => []);
-        const existingCodes = collectAllEmployeeCodes({
-          users: allUsers,
-          monthlyAttendance: monthlyAtt,
-        });
-        const employmentType = offer.employmentType === "intern" ? "intern" : "employee";
-        const role = offer.pendingRole === "admin" ? "admin" : "employee";
-        if (
-          !resolvedEmpCode ||
-          resolvedEmpCode === "—" ||
-          resolvedEmpCode.toUpperCase() === "AUTO" ||
-          existingCodes.has(resolvedEmpCode.toLowerCase())
-        ) {
-          resolvedEmpCode = generateNextEmployeeCode({
-            existingCodes,
-            employmentType,
-            role,
-          });
-        }
-
-        const policiesDoc = await getDoc<{ annualLeaves?: number }>("policies", "default").catch(
-          () => null
-        );
-        const defaultLeaves =
-          typeof policiesDoc?.annualLeaves === "number" && policiesDoc.annualLeaves > 0
-            ? policiesDoc.annualLeaves
-            : 22;
-        const resolvedLeaves =
-          typeof offer.pendingTotalLeaves === "number" && offer.pendingTotalLeaves >= 0
-            ? offer.pendingTotalLeaves
-            : defaultLeaves;
-
-        // Clean any old deletedAccounts entry for this email
-        try {
-          const deletedAccounts = await getCollection<{ id: string; email: string }>(
-            "deletedAccounts"
-          );
-          for (const d of deletedAccounts) {
-            if (String(d.email ?? "").trim().toLowerCase() === emailNorm) {
-              await deleteDoc("deletedAccounts", d.id);
-            }
-          }
-        } catch {
-          // ignore
-        }
-
-        const newUserDoc: Record<string, unknown> = {
-          name: offer.employeeName,
-          employeeCode: resolvedEmpCode,
-          empCode: resolvedEmpCode,
-          temporaryEmployeeId: offer.temporaryEmployeeId || "",
-          email: emailNorm,
-          password: hashPassword(plainPassword),
-          role,
-          employmentType,
-          ...(employmentType === "intern" ? { stipend: offer.stipend ?? offer.grossSalary } : {}),
-          ...(candidateAddress || offer.candidateAddress
-            ? { address: candidateAddress || offer.candidateAddress }
-            : {}),
-          ...(offer.officeLocation ? { officeLocation: offer.officeLocation } : {}),
-          ...(phone ? { phone } : {}),
-          offerSigned: true,
-          dateOfJoining: offer.dateOfJoining || nowIso.slice(0, 10),
-          doj: offer.dateOfJoining || nowIso.slice(0, 10),
-          designation: offer.designation || "",
-          department: offer.department || "Nexgen",
-          bankAccount: offer.pendingBankAccount || "",
-          ifscCode: offer.pendingIfscCode || "",
-          basicSalary: offer.basicSalary,
-          basic: offer.basicSalary,
-          hra: offer.hra,
-          otherAllowances: offer.otherAllowances,
-          other: offer.otherAllowances,
-          salary: offer.grossSalary,
-          totalLeaves: resolvedLeaves,
-          leavesTaken: 0,
-          absentDays: 0,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        };
-
-        resolvedUserId = await addDoc("users", newUserDoc);
-
-        try {
-          await ensurePayslipsForAllEmployees();
-        } catch (attErr) {
-          console.warn("Could not sync newly onboarded employee with payslips:", attErr);
-        }
-      }
-    } else {
-      await updateDoc("users", resolvedUserId, {
-        password: hashPassword(plainPassword),
-        offerSigned: true,
-        ...(candidateAddress ? { address: candidateAddress } : {}),
-        ...(phone ? { phone } : {}),
-        updatedAt: nowIso,
-      }).catch((err) => {
-        console.warn("Failed to activate user password on offer sign:", err);
-      });
-    }
-
-    const updatedOffer: OfferLetterRecord = {
-      ...offer,
-      userId: resolvedUserId,
-      isPendingCandidate: false,
-      employeeCode: resolvedEmpCode || offer.employeeCode,
+    // Candidate acceptance stays in `candidate_accepted` stage until Krunal clicks Approve in Admin Panel!
+    // Permanent Employee Portal user row is created ONLY upon Admin approval.
+    const updates: Partial<OfferLetterRecord> = {
       ...(candidateAddress ? { candidateAddress } : {}),
-      status: "signed",
+      status: "candidate_accepted",
+      adminFinalApproved: false,
       employeeSignatureName: signedName,
       employeeSignatureDataUrl: signatureDataUrl,
       employeeSignedAt: nowIso,
-      pendingPasswordEnc: "",
       updatedAt: nowIso,
     };
 
-    await updateDoc("offerLetters", offer.id, {
-      userId: resolvedUserId,
-      isPendingCandidate: false,
-      employeeCode: resolvedEmpCode || offer.employeeCode,
-      ...(candidateAddress ? { candidateAddress } : {}),
-      status: "signed",
-      employeeSignatureName: signedName,
-      employeeSignatureDataUrl: signatureDataUrl,
-      employeeSignedAt: nowIso,
-      pendingPasswordEnc: "",
-      credentialsEmailSent: false,
-      updatedAt: nowIso,
-    });
+    await updateDoc("offerLetters", offer.id, updates as Record<string, unknown>);
+
+    const updatedOffer: OfferLetterRecord = {
+      ...offer,
+      ...updates,
+    };
 
     await recordAuditLog({
-      editorId: resolvedUserId,
+      editorId: offer.temporaryEmployeeId || offer.id,
       editorName: signedName,
-      employeeCode: resolvedEmpCode || updatedOffer.temporaryEmployeeId || "—",
-      employeeName: updatedOffer.employeeName,
+      employeeCode: offer.temporaryEmployeeId || "—",
+      employeeName: offer.employeeName,
       date: nowIso.slice(0, 10),
-      field: "Offer Accepted & Employee Onboarded",
-      fromState: `temp (${updatedOffer.temporaryEmployeeId || "pending"})`,
-      toState: `employee portal active (${resolvedEmpCode})`,
+      field: "Candidate Signed Offer (Awaiting Admin Approval)",
+      fromState: "pending_signature",
+      toState: `candidate_accepted (${offer.temporaryEmployeeId || offer.refNumber})`,
       changeType: "summary",
-    });
+    }).catch(() => {});
 
     return NextResponse.json(
       {
         success: true,
-        offer: sanitizeOfferForClient({
-          ...updatedOffer,
-          credentialsEmailSent: false,
-        }),
+        awaitingAdminApproval: true,
+        offer: sanitizeOfferForClient(updatedOffer),
         validity: getRemainingWorkingDaysInfo(updatedOffer),
-        activatedCredentials: {
-          email: updatedOffer.employeeEmail,
-          password: plainPassword,
-          employeeCode: resolvedEmpCode || updatedOffer.employeeCode || "—",
-        },
-        message: `Offer Letter signed! You are now added to the Employee Portal (Code: ${resolvedEmpCode || "—"}).`,
+        message:
+          "Your signed Offer Letter has been submitted! Once Krunal Mistry approves it in the Admin Panel, you will be added to the Employee Portal.",
       },
       { status: 200 }
     );
   } catch (error) {
     console.error("POST /api/offers/sign error:", error);
-    return NextResponse.json({ error: "Failed to complete digital signature." }, { status: 500 });
+    return NextResponse.json({ error: "Failed to submit offer acceptance." }, { status: 500 });
   }
 }

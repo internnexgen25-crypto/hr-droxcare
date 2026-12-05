@@ -18,6 +18,25 @@ interface OfferWithValidity extends OfferLetterRecord {
   };
 }
 
+const INITIAL_OFFER_FORM = () => ({
+  name: "",
+  email: "",
+  employmentType: "employee" as EmploymentType,
+  designation: "",
+  department: "Nexgen",
+  officeLocation: DEFAULT_OFFICE_LOCATION,
+  candidateAddress: "",
+  dateOfJoining: new Date().toISOString().split("T")[0],
+  basicSalary: 0,
+  hra: 0,
+  otherAllowances: 0,
+  stipend: 0,
+  totalLeaves: 22,
+  bankAccount: "",
+  ifscCode: "",
+  customClauses: "",
+});
+
 export function OfferLettersManagementPanel({
   refreshKey = 0,
   onChanged,
@@ -27,33 +46,26 @@ export function OfferLettersManagementPanel({
 }) {
   const [offers, setOffers] = useState<OfferWithValidity[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filterStatus, setFilterStatus] = useState<"all" | "pending" | "signed">("all");
+  const [filterStatus, setFilterStatus] = useState<
+    "all" | "pending" | "awaiting_approval" | "approved"
+  >("all");
   const [search, setSearch] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [autoDeletedCount, setAutoDeletedCount] = useState(0);
 
-  // Separate Temp-Stage Offer Generator State (Krunal Only · No Email)
-  const [form, setForm] = useState({
-    name: "",
-    email: "",
-    employmentType: "employee" as EmploymentType,
-    designation: "",
-    department: "Nexgen",
-    officeLocation: DEFAULT_OFFICE_LOCATION,
-    candidateAddress: "",
-    dateOfJoining: new Date().toISOString().split("T")[0],
-    basicSalary: 0,
-    hra: 0,
-    otherAllowances: 0,
-    stipend: 0,
-    totalLeaves: 22,
-    bankAccount: "",
-    ifscCode: "",
-  });
+  const [form, setForm] = useState(INITIAL_OFFER_FORM);
+  const [editingOfferId, setEditingOfferId] = useState<string | null>(null);
+  const [editingMetaLabel, setEditingMetaLabel] = useState<string>("");
   const [creating, setCreating] = useState(false);
   const [createdOffer, setCreatedOffer] = useState<OfferLetterRecord | null>(null);
+  const [approvedCredsBanner, setApprovedCredsBanner] = useState<{
+    name: string;
+    email: string;
+    password: string;
+    employeeCode: string;
+  } | null>(null);
 
   const loadOffers = useCallback(async () => {
     setLoading(true);
@@ -89,7 +101,10 @@ export function OfferLettersManagementPanel({
   }
 
   function applyQuickSplit(bRatio: number, hRatio: number, oRatio: number) {
-    const cur = (Number(form.basicSalary) || 0) + (Number(form.hra) || 0) + (Number(form.otherAllowances) || 0);
+    const cur =
+      (Number(form.basicSalary) || 0) +
+      (Number(form.hra) || 0) +
+      (Number(form.otherAllowances) || 0);
     const total = cur > 0 ? cur : 30000;
     const b = Math.round(total * bRatio);
     const h = Math.round(total * hRatio);
@@ -97,62 +112,96 @@ export function OfferLettersManagementPanel({
     setForm((prev) => ({ ...prev, basicSalary: b, hra: h, otherAllowances: o }));
   }
 
-  async function handleGenerateOffer(e: React.FormEvent) {
+  function startEditOffer(o: OfferWithValidity) {
+    if (!o.id) return;
+    setBanner(null);
+    setCreatedOffer(null);
+    setApprovedCredsBanner(null);
+    setEditingOfferId(o.id);
+    setEditingMetaLabel(
+      `${o.temporaryEmployeeId || o.refNumber || o.verificationCode} · ${o.employeeName}`
+    );
+    const empType: EmploymentType = o.employmentType === "intern" ? "intern" : "employee";
+    setForm({
+      name: o.employeeName || "",
+      email: o.employeeEmail || "",
+      employmentType: empType,
+      designation: o.designation || "",
+      department: o.department || "Nexgen",
+      officeLocation: o.officeLocation || DEFAULT_OFFICE_LOCATION,
+      candidateAddress: o.candidateAddress || "",
+      dateOfJoining: o.dateOfJoining || new Date().toISOString().split("T")[0],
+      basicSalary: empType === "intern" ? 0 : Math.round(o.basicSalary || 0),
+      hra: empType === "intern" ? 0 : Math.round(o.hra || 0),
+      otherAllowances: empType === "intern" ? 0 : Math.round(o.otherAllowances || 0),
+      stipend: empType === "intern" ? Math.round(o.stipend ?? o.grossSalary ?? 0) : 0,
+      totalLeaves: typeof o.pendingTotalLeaves === "number" ? o.pendingTotalLeaves : 22,
+      bankAccount: o.pendingBankAccount || "",
+      ifscCode: o.pendingIfscCode || "",
+      customClauses: o.customClauses || "",
+    });
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
+
+  function cancelEdit() {
+    setEditingOfferId(null);
+    setEditingMetaLabel("");
+    setForm(INITIAL_OFFER_FORM());
+  }
+
+  async function handleSubmitOffer(e: React.FormEvent) {
     e.preventDefault();
     setBanner(null);
     setCreatedOffer(null);
+    setApprovedCredsBanner(null);
     setCreating(true);
     try {
       const isIntern = form.employmentType === "intern";
+      const payload = {
+        action: editingOfferId ? "update_offer" : "create_temp_offer",
+        ...(editingOfferId ? { offerId: editingOfferId } : {}),
+        name: form.name.trim(),
+        email: form.email.trim(),
+        employmentType: form.employmentType,
+        designation: form.designation.trim(),
+        department: form.department.trim() || "Nexgen",
+        officeLocation: form.officeLocation.trim() || DEFAULT_OFFICE_LOCATION,
+        candidateAddress: form.candidateAddress.trim(),
+        dateOfJoining: form.dateOfJoining,
+        stipend: isIntern ? Number(form.stipend) || 0 : 0,
+        basicSalary: isIntern ? Number(form.stipend) || 0 : Number(form.basicSalary) || 0,
+        hra: isIntern ? 0 : Number(form.hra) || 0,
+        otherAllowances: isIntern ? 0 : Number(form.otherAllowances) || 0,
+        totalLeaves: Number(form.totalLeaves) || 22,
+        bankAccount: form.bankAccount.trim(),
+        ifscCode: form.ifscCode.trim().toUpperCase(),
+        customClauses: form.customClauses.trim(),
+      };
+
       const res = await fetch("/api/offers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "create_temp_offer",
-          name: form.name.trim(),
-          email: form.email.trim(),
-          employmentType: form.employmentType,
-          designation: form.designation.trim(),
-          department: form.department.trim() || "Nexgen",
-          officeLocation: form.officeLocation.trim() || DEFAULT_OFFICE_LOCATION,
-          candidateAddress: form.candidateAddress.trim(),
-          dateOfJoining: form.dateOfJoining,
-          stipend: isIntern ? Number(form.stipend) || 0 : 0,
-          basicSalary: isIntern ? Number(form.stipend) || 0 : Number(form.basicSalary) || 0,
-          hra: isIntern ? 0 : Number(form.hra) || 0,
-          otherAllowances: isIntern ? 0 : Number(form.otherAllowances) || 0,
-          totalLeaves: Number(form.totalLeaves) || 22,
-          bankAccount: form.bankAccount.trim(),
-          ifscCode: form.ifscCode.trim().toUpperCase(),
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setBanner({ type: "error", text: data.error || "Failed to generate Offer Letter." });
+        setBanner({ type: "error", text: data.error || "Failed to save Offer Letter." });
         return;
       }
       setCreatedOffer(data.offer || null);
       setBanner({
         type: "success",
-        text: data.message || "Offer Letter generated with Krunal Sign & Stamp (No email sent).",
+        text:
+          data.message ||
+          (editingOfferId
+            ? "Offer Letter updated."
+            : "Offer Letter generated with Krunal Sign & Stamp (No email sent)."),
       });
-      setForm({
-        name: "",
-        email: "",
-        employmentType: "employee",
-        designation: "",
-        department: "Nexgen",
-        officeLocation: DEFAULT_OFFICE_LOCATION,
-        candidateAddress: "",
-        dateOfJoining: new Date().toISOString().split("T")[0],
-        basicSalary: 0,
-        hra: 0,
-        otherAllowances: 0,
-        stipend: 0,
-        totalLeaves: 22,
-        bankAccount: "",
-        ifscCode: "",
-      });
+      setEditingOfferId(null);
+      setEditingMetaLabel("");
+      setForm(INITIAL_OFFER_FORM());
       await loadOffers();
       await onChanged?.();
     } finally {
@@ -160,14 +209,53 @@ export function OfferLettersManagementPanel({
     }
   }
 
-  async function handleAction(action: "admin_approve", offerId: string) {
-    setBusyId(`${action}-${offerId}`);
+  async function handleApproveAndPromote(offerId: string, candidateName: string) {
+    if (
+      !confirm(
+        `Approve signed Offer Letter for ${candidateName} and add them to the Employee Portal?`
+      )
+    ) {
+      return;
+    }
+    setBusyId(`final-${offerId}`);
+    setBanner(null);
+    setApprovedCredsBanner(null);
+    try {
+      const res = await fetch("/api/offers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "final_approve_employee", offerId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setBanner({ type: "error", text: data.error || "Failed to approve candidate." });
+        return;
+      }
+      if (data.activatedCredentials) {
+        setApprovedCredsBanner({
+          name: candidateName,
+          ...data.activatedCredentials,
+        });
+      }
+      setBanner({
+        type: "success",
+        text: data.message || `${candidateName} approved and added to the Employee Portal.`,
+      });
+      await loadOffers();
+      await onChanged?.();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleStampAction(offerId: string) {
+    setBusyId(`admin_approve-${offerId}`);
     setBanner(null);
     try {
       const res = await fetch("/api/offers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, offerId }),
+        body: JSON.stringify({ action: "admin_approve", offerId }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -191,6 +279,7 @@ export function OfferLettersManagementPanel({
       });
       if (res.ok) {
         setBanner({ type: "success", text: `Deleted offer letter ${label}.` });
+        if (editingOfferId === offerId) cancelEdit();
         await loadOffers();
         await onChanged?.();
       } else {
@@ -202,15 +291,22 @@ export function OfferLettersManagementPanel({
     }
   }
 
-  const pendingOffers = offers.filter(
-    (o) => o.status !== "signed" && !o.employeeSignedAt && o.status !== "revoked"
-  );
-  const signedOffers = offers.filter((o) => o.status === "signed" || Boolean(o.employeeSignedAt));
+  const isFullyApproved = (o: OfferWithValidity) =>
+    o.status === "signed" && Boolean(o.userId || o.adminFinalApproved);
+  const isAwaitingApproval = (o: OfferWithValidity) =>
+    !isFullyApproved(o) &&
+    (o.status === "candidate_accepted" || Boolean(o.employeeSignedAt));
+  const isPendingSign = (o: OfferWithValidity) =>
+    !isFullyApproved(o) && !isAwaitingApproval(o) && o.status !== "revoked";
+
+  const pendingCount = offers.filter(isPendingSign).length;
+  const awaitingApprovalCount = offers.filter(isAwaitingApproval).length;
+  const approvedCount = offers.filter(isFullyApproved).length;
 
   const visibleOffers = offers.filter((o) => {
-    const isSigned = o.status === "signed" || Boolean(o.employeeSignedAt);
-    if (filterStatus === "pending" && isSigned) return false;
-    if (filterStatus === "signed" && !isSigned) return false;
+    if (filterStatus === "pending" && !isPendingSign(o)) return false;
+    if (filterStatus === "awaiting_approval" && !isAwaitingApproval(o)) return false;
+    if (filterStatus === "approved" && !isFullyApproved(o)) return false;
     const q = search.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -233,19 +329,16 @@ export function OfferLettersManagementPanel({
 
   return (
     <div className="space-y-6 animate-enter">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#FFF4EE] border border-[#FFAC80] text-[#B83D00] text-[11px] font-bold uppercase tracking-wider">
-            Authorized Signatory Only: {KRUNAL_SIGNATORY_NAME}
-          </span>
-          <h2 className="text-xl sm:text-2xl font-bold text-[#121214] mt-1">
-            Offer Letters &amp; Candidate Onboarding
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Separate from Employees — generates a 2-page Offer PDF with Krunal&apos;s signature &amp; stamp (no emails sent). Candidates stay in Temp Stage until signed on <code>/onboarding</code> within 5 working days.
-          </p>
-        </div>
+      <div>
+        <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#FFF4EE] border border-[#FFAC80] text-[#B83D00] text-[11px] font-bold uppercase tracking-wider">
+          Authorized Signatory Only: {KRUNAL_SIGNATORY_NAME}
+        </span>
+        <h2 className="text-xl sm:text-2xl font-bold text-[#121214] mt-1">
+          Offer Letters &amp; Candidate Onboarding Approval
+        </h2>
+        <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+          1) Krunal generates or edits Offer Letters (Temp Stage, no emails). 2) Candidate signs within 5 working days on <code>/onboarding</code>. 3) Krunal clicks <strong>Approve</strong> to add them to the Employee Portal.
+        </p>
       </div>
 
       {banner && (
@@ -263,6 +356,28 @@ export function OfferLettersManagementPanel({
         </div>
       )}
 
+      {approvedCredsBanner && (
+        <div className="bg-emerald-50 border border-emerald-300 rounded-2xl p-5 shadow-sm space-y-2">
+          <div className="text-xs font-extrabold uppercase tracking-wider text-emerald-800">
+            ✓ Approved &amp; Added to Employee Portal — {approvedCredsBanner.name}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-white border border-emerald-200 rounded-xl p-3">
+            <div>
+              <span className="text-slate-500 block text-[10px] uppercase font-bold">Employee Code</span>
+              <span className="font-mono font-extrabold text-[#121214]">{approvedCredsBanner.employeeCode}</span>
+            </div>
+            <div>
+              <span className="text-slate-500 block text-[10px] uppercase font-bold">Login Email</span>
+              <span className="font-mono font-bold text-[#121214]">{approvedCredsBanner.email}</span>
+            </div>
+            <div>
+              <span className="text-slate-500 block text-[10px] uppercase font-bold">Initial Portal Password</span>
+              <span className="font-mono font-extrabold text-[#B83D00]">{approvedCredsBanner.password}</span>
+            </div>
+          </div>
+        </div>
+      )}
+
       {createdOffer && (
         <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -275,7 +390,7 @@ export function OfferLettersManagementPanel({
               </span>
             </div>
             <span className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1 rounded-full">
-              Temp Stage Only (Not in Employees until signed within 5 working days)
+              Temp Stage Only (Share Temp ID with candidate — no email sent)
             </span>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -315,25 +430,42 @@ export function OfferLettersManagementPanel({
         </div>
       )}
 
-      {/* Generate New Offer Letter Form */}
+      {/* Generate / Edit Offer Letter Form */}
       <form
-        onSubmit={handleGenerateOffer}
-        className="bg-white rounded-2xl border border-gray-200 p-6 shadow-sm space-y-5"
+        onSubmit={handleSubmitOffer}
+        className={`rounded-2xl border p-6 shadow-sm space-y-5 ${
+          editingOfferId
+            ? "bg-amber-50/40 border-amber-300"
+            : "bg-white border-gray-200"
+        }`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3">
           <div>
             <h3 className="text-base font-bold text-[#121214]">
-              Generate New Offer Letter (Temp Stage)
+              {editingOfferId
+                ? `Edit Offer Letter (${editingMetaLabel})`
+                : "Generate New Offer Letter (Temp Stage)"}
             </h3>
             <p className="text-xs text-slate-500">
               Automatically applies Krunal Mistry&apos;s signature &amp; Nexgen Mumbai stamp on Page 1 and Company Rules on Page 2.
             </p>
           </div>
-          <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/krunal-signature.png" alt="Krunal Sign" className="h-7 w-auto object-contain" />
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/nexgen-stamp.png" alt="Nexgen Stamp" className="h-7 w-7 object-contain -ml-1.5" />
+          <div className="flex items-center gap-2">
+            {editingOfferId && (
+              <button
+                type="button"
+                onClick={cancelEdit}
+                className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700"
+              >
+                Cancel Edit
+              </button>
+            )}
+            <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/krunal-signature.png" alt="Krunal Sign" className="h-7 w-auto object-contain" />
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/nexgen-stamp.png" alt="Nexgen Stamp" className="h-7 w-7 object-contain -ml-1.5" />
+            </div>
           </div>
         </div>
 
@@ -348,7 +480,7 @@ export function OfferLettersManagementPanel({
               placeholder="e.g. Mr. Dharam Mehra"
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
-              className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+              className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
             />
           </div>
 
@@ -362,7 +494,7 @@ export function OfferLettersManagementPanel({
               placeholder="candidate@gmail.com"
               value={form.email}
               onChange={(e) => setForm({ ...form, email: e.target.value })}
-              className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+              className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
             />
           </div>
 
@@ -388,7 +520,7 @@ export function OfferLettersManagementPanel({
               placeholder="e.g. Project Asst.Manager"
               value={form.designation}
               onChange={(e) => setForm({ ...form, designation: e.target.value })}
-              className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+              className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
             />
           </div>
 
@@ -399,7 +531,7 @@ export function OfferLettersManagementPanel({
               placeholder="e.g. Mumbai"
               value={form.officeLocation}
               onChange={(e) => setForm({ ...form, officeLocation: e.target.value })}
-              className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+              className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
             />
           </div>
 
@@ -410,7 +542,7 @@ export function OfferLettersManagementPanel({
               required
               value={form.dateOfJoining}
               onChange={(e) => setForm({ ...form, dateOfJoining: e.target.value })}
-              className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+              className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
             />
           </div>
 
@@ -420,7 +552,7 @@ export function OfferLettersManagementPanel({
               type="text"
               value={form.department}
               onChange={(e) => setForm({ ...form, department: e.target.value })}
-              className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+              className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
             />
           </div>
 
@@ -431,7 +563,20 @@ export function OfferLettersManagementPanel({
               placeholder="Optional residential address"
               value={form.candidateAddress}
               onChange={(e) => setForm({ ...form, candidateAddress: e.target.value })}
-              className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+              className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+            />
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-3">
+            <label className="block font-semibold text-gray-700 mb-1">
+              Additional Offer Terms / Special Clauses (Optional — printed cleanly on Page 1)
+            </label>
+            <textarea
+              rows={2}
+              placeholder="Optional custom clause (e.g., Notice period of 30 days after confirmation, performance bonus, etc.)"
+              value={form.customClauses}
+              onChange={(e) => setForm({ ...form, customClauses: e.target.value })}
+              className="w-full px-3.5 py-2 border border-gray-300 rounded-xl bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
             />
           </div>
         </div>
@@ -523,20 +668,31 @@ export function OfferLettersManagementPanel({
           </div>
         </div>
 
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-3">
+          {editingOfferId && (
+            <button
+              type="button"
+              onClick={cancelEdit}
+              className="px-5 py-3 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 text-sm font-bold"
+            >
+              Cancel
+            </button>
+          )}
           <button
             type="submit"
             disabled={creating}
             className="px-6 py-3 rounded-xl bg-[#FF5800] hover:bg-[#E04D00] disabled:opacity-60 text-white text-sm font-bold shadow-lg shadow-[#FF5800]/20 cursor-pointer"
           >
             {creating
-              ? "Generating Stamped Offer PDF..."
+              ? "Saving..."
+              : editingOfferId
+              ? "Save Edited Offer Letter"
               : "Generate Offer Letter (Temp Stage · No Email)"}
           </button>
         </div>
       </form>
 
-      {/* Tracker List */}
+      {/* Tracker & Approval List */}
       <div className="bg-white rounded-xl sm:rounded-2xl border border-gray-200 p-5 sm:p-6 shadow-sm space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-gray-100 pb-4">
           <div>
@@ -544,21 +700,25 @@ export function OfferLettersManagementPanel({
               {NEXGEN_ENTITY_NAME}
             </div>
             <h3 className="text-base sm:text-lg font-extrabold text-[#121214] mt-0.5">
-              Generated Offer Letters (5-Working-Day Tracker)
+              Generated Offer Letters &amp; Final Approval Queue
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Candidates appear in <strong>Temp Stage</strong> here until signed on <code>/onboarding</code>. Unsigned offers auto-delete after 5 working days.
+              Once a candidate submits their signature on <code>/onboarding</code>, click <strong>Approve &amp; Add Employee</strong> to promote them into the Employee Portal.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-center">
               <div className="text-[10px] font-bold uppercase text-amber-700">Temp Pending</div>
-              <div className="text-sm font-extrabold text-amber-900">{pendingOffers.length}</div>
+              <div className="text-sm font-extrabold text-amber-900">{pendingCount}</div>
+            </div>
+            <div className="px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-center">
+              <div className="text-[10px] font-bold uppercase text-blue-700">Needs Approval</div>
+              <div className="text-sm font-extrabold text-blue-900">{awaitingApprovalCount}</div>
             </div>
             <div className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
-              <div className="text-[10px] font-bold uppercase text-emerald-700">Accepted</div>
-              <div className="text-sm font-extrabold text-emerald-900">{signedOffers.length}</div>
+              <div className="text-[10px] font-bold uppercase text-emerald-700">Approved</div>
+              <div className="text-sm font-extrabold text-emerald-900">{approvedCount}</div>
             </div>
             <button
               type="button"
@@ -577,23 +737,26 @@ export function OfferLettersManagementPanel({
         )}
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
-            {(["all", "pending", "signed"] as const).map((tab) => (
+          <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1 text-xs font-bold gap-0.5">
+            {(
+              [
+                ["all", `All (${offers.length})`],
+                ["pending", `Temp Pending (${pendingCount})`],
+                ["awaiting_approval", `Awaiting HR Approve (${awaitingApprovalCount})`],
+                ["approved", `Approved Employees (${approvedCount})`],
+              ] as const
+            ).map(([tabKey, tabLabel]) => (
               <button
-                key={tab}
+                key={tabKey}
                 type="button"
-                onClick={() => setFilterStatus(tab)}
-                className={`px-3 py-1.5 rounded-lg capitalize transition-colors ${
-                  filterStatus === tab
+                onClick={() => setFilterStatus(tabKey)}
+                className={`px-3 py-1.5 rounded-lg transition-colors ${
+                  filterStatus === tabKey
                     ? "bg-white text-[#121214] shadow-sm"
                     : "text-slate-500 hover:text-[#121214]"
                 }`}
               >
-                {tab === "all"
-                  ? `All (${offers.length})`
-                  : tab === "pending"
-                  ? `Temp Pending (${pendingOffers.length})`
-                  : `Accepted & Active (${signedOffers.length})`}
+                {tabLabel}
               </button>
             ))}
           </div>
@@ -611,12 +774,13 @@ export function OfferLettersManagementPanel({
           <div className="py-8 text-center text-xs text-slate-400">Loading offer letters...</div>
         ) : visibleOffers.length === 0 ? (
           <div className="py-8 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-200">
-            No offer letters found. Use the form above to generate an Offer Letter with Krunal&apos;s signature &amp; stamp.
+            No offer letters found for this filter.
           </div>
         ) : (
           <div className="space-y-3">
             {visibleOffers.map((o) => {
-              const isSigned = o.status === "signed" || Boolean(o.employeeSignedAt);
+              const fullyApproved = isFullyApproved(o);
+              const awaitingApprove = isAwaitingApproval(o);
               const tempId = o.temporaryEmployeeId || o.employeeCode || "—";
               const onboardingLink = `${onboardingBaseUrl}?tempId=${encodeURIComponent(tempId)}`;
               const annualCtc =
@@ -627,7 +791,11 @@ export function OfferLettersManagementPanel({
               return (
                 <div
                   key={o.id}
-                  className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4"
+                  className={`rounded-2xl border p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4 ${
+                    awaitingApprove
+                      ? "border-blue-300 bg-blue-50/40"
+                      : "border-slate-200 bg-slate-50/60"
+                  }`}
                 >
                   <div className="space-y-1.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -644,13 +812,17 @@ export function OfferLettersManagementPanel({
                       </span>
                       <span
                         className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                          isSigned
+                          fullyApproved
                             ? "bg-emerald-100 text-emerald-700"
+                            : awaitingApprove
+                            ? "bg-blue-100 text-blue-800"
                             : "bg-amber-100 text-amber-800"
                         }`}
                       >
-                        {isSigned
-                          ? `✓ Accepted · Employee Portal (${o.employeeCode || "Active"})`
+                        {fullyApproved
+                          ? `✓ Approved · Employee Portal (${o.employeeCode || "Active"})`
+                          : awaitingApprove
+                          ? `✓ Candidate Signed (${o.employeeSignatureName || o.employeeName}) · Click Approve`
                           : `Temp Stage · ${o.validity?.label || "Pending (5 working days)"}`}
                       </span>
                     </div>
@@ -672,6 +844,27 @@ export function OfferLettersManagementPanel({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {o.id && awaitingApprove && (
+                      <button
+                        type="button"
+                        disabled={busyId === `final-${o.id}`}
+                        onClick={() => handleApproveAndPromote(o.id!, o.employeeName)}
+                        className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm disabled:opacity-60"
+                      >
+                        {busyId === `final-${o.id}`
+                          ? "Approving..."
+                          : "✓ Approve & Add Employee"}
+                      </button>
+                    )}
+                    {o.id && !fullyApproved && (
+                      <button
+                        type="button"
+                        onClick={() => startEditOffer(o)}
+                        className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold"
+                      >
+                        Edit Offer
+                      </button>
+                    )}
                     {o.id && (
                       <>
                         <a
@@ -690,21 +883,23 @@ export function OfferLettersManagementPanel({
                         </a>
                       </>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(`lnk-${o.id}`, onboardingLink)}
-                      className="px-3 py-1.5 rounded-lg bg-[#FFF4EE] border border-[#FFAC80] text-[#B83D00] hover:bg-[#FFE6D6] text-xs font-bold"
-                    >
-                      {copiedId === `lnk-${o.id}` ? "Link Copied!" : "Copy Onboarding Link"}
-                    </button>
-                    {o.id && !isSigned && (
+                    {!fullyApproved && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(`lnk-${o.id}`, onboardingLink)}
+                        className="px-3 py-1.5 rounded-lg bg-[#FFF4EE] border border-[#FFAC80] text-[#B83D00] hover:bg-[#FFE6D6] text-xs font-bold"
+                      >
+                        {copiedId === `lnk-${o.id}` ? "Link Copied!" : "Copy Onboarding Link"}
+                      </button>
+                    )}
+                    {o.id && !fullyApproved && (
                       <button
                         type="button"
                         disabled={busyId === `admin_approve-${o.id}`}
-                        onClick={() => handleAction("admin_approve", o.id!)}
-                        className="px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold disabled:opacity-60"
+                        onClick={() => handleStampAction(o.id!)}
+                        className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold disabled:opacity-60"
                       >
-                        Stamp Krunal Sign
+                        Stamp Seal
                       </button>
                     )}
                     <Link
@@ -712,9 +907,9 @@ export function OfferLettersManagementPanel({
                       target="_blank"
                       className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold"
                     >
-                      Verify Seal
+                      Verify
                     </Link>
-                    {o.id && !isSigned && (
+                    {o.id && !fullyApproved && (
                       <button
                         type="button"
                         disabled={busyId === `del-${o.id}`}

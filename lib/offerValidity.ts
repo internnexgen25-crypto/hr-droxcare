@@ -125,7 +125,13 @@ export function isOfferExpired(
   },
   now = new Date()
 ): boolean {
-  if (offer.status === "signed" || Boolean(offer.employeeSignedAt)) return false;
+  if (
+    offer.status === "signed" ||
+    offer.status === "candidate_accepted" ||
+    Boolean(offer.employeeSignedAt)
+  ) {
+    return false;
+  }
   if (offer.status === "revoked") return false;
   const expiryIso = resolveOfferExpiryIso(offer);
   const expiryMs = new Date(expiryIso).getTime();
@@ -156,12 +162,21 @@ export function getRemainingWorkingDaysInfo(
     year: "numeric",
   }).format(expiryDate);
 
-  if (offer.status === "signed" || Boolean(offer.employeeSignedAt)) {
+  if (offer.status === "signed") {
     return {
       expired: false,
       remainingWorkingDays: 0,
       expiresDateStr,
-      label: "Accepted & Signed",
+      label: "Approved & Added to Employee Portal",
+    };
+  }
+
+  if (offer.status === "candidate_accepted" || Boolean(offer.employeeSignedAt)) {
+    return {
+      expired: false,
+      remainingWorkingDays: 0,
+      expiresDateStr,
+      label: "Candidate Signed · Awaiting HR Approval",
     };
   }
 
