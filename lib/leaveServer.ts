@@ -202,10 +202,16 @@ export async function adjustMonthlyAttendanceForRange(params: {
   return entries.map(([m]) => m);
 }
 
+export type DailyStatusUpdateItem = {
+  date: string;
+  status: "leave" | "absent" | "wfh";
+  leaveType?: "SL" | "PL" | "CL";
+};
+
 export function mergeMonthlyRecordWithLeaveDates(params: {
   record: AttendanceRecord;
   monthLabel: string;
-  dateStatuses: Array<{ date: string; status: "leave" | "absent"; leaveType?: "SL" | "PL" | "CL" }>;
+  dateStatuses: DailyStatusUpdateItem[];
   bankHolidays: string[];
   companyHolidays: string[];
 }): AttendanceRecord {
@@ -250,6 +256,48 @@ export function mergeMonthlyRecordWithLeaveDates(params: {
   };
 }
 
+async function applyDateStatusesAcrossMonths(params: {
+  userName: string;
+  employeeCode?: string;
+  items: DailyStatusUpdateItem[];
+  bankHolidays: string[];
+  companyHolidays: string[];
+}): Promise<void> {
+  const { userName, employeeCode, items, bankHolidays, companyHolidays } = params;
+  const byMonth = new Map<string, DailyStatusUpdateItem[]>();
+
+  for (const item of items) {
+    const dObj = new Date(item.date + "T00:00:00");
+    if (Number.isNaN(dObj.getTime())) continue;
+    const monthLabel = dObj.toLocaleString("en-US", { month: "short", year: "numeric" });
+    const list = byMonth.get(monthLabel) ?? [];
+    list.push(item);
+    byMonth.set(monthLabel, list);
+  }
+
+  for (const [monthLabel, dateStatuses] of Array.from(byMonth.entries())) {
+    const docId = toDocId(monthLabel);
+    const monthDoc = await getDoc<{ records: AttendanceRecord[] }>("monthlyAttendance", docId, true);
+    if (!monthDoc || !Array.isArray(monthDoc.records)) continue;
+
+    const updated = monthDoc.records.map((record) =>
+      recordMatchesEmployee(record, userName, employeeCode)
+        ? mergeMonthlyRecordWithLeaveDates({
+            record,
+            monthLabel,
+            dateStatuses,
+            bankHolidays,
+            companyHolidays,
+          })
+        : record
+    );
+
+    await updateDoc("monthlyAttendance", docId, {
+      records: updated as unknown as Record<string, unknown>[],
+    });
+  }
+}
+
 export async function applyLeaveDailyStatusAcrossMonths(params: {
   userName: string;
   employeeCode?: string;
@@ -279,44 +327,36 @@ export async function applyLeaveDailyStatusAcrossMonths(params: {
   if (workingDates.length === 0) return;
 
   const paidSlots = status === "approved" && leaveType !== "UL" ? Math.max(0, Math.floor(appliedLeaves)) : 0;
-  const byMonth = new Map<
-    string,
-    Array<{ date: string; status: "leave" | "absent"; leaveType?: "SL" | "PL" | "CL" }>
-  >();
-
-  workingDates.forEach((dateStr, idx) => {
-    const dObj = new Date(dateStr + "T00:00:00");
-    if (Number.isNaN(dObj.getTime())) return;
-    const monthLabel = dObj.toLocaleString("en-US", { month: "short", year: "numeric" });
+  const items: DailyStatusUpdateItem[] = workingDates.map((dateStr, idx) => {
     const dayStatus: "leave" | "absent" = idx < paidSlots ? "leave" : "absent";
     const validType =
       dayStatus === "leave" && (leaveType === "SL" || leaveType === "PL" || leaveType === "CL")
         ? leaveType
         : undefined;
-    const list = byMonth.get(monthLabel) ?? [];
-    list.push({ date: dateStr, status: dayStatus, leaveType: validType });
-    byMonth.set(monthLabel, list);
+    return { date: dateStr, status: dayStatus, leaveType: validType };
   });
 
-  for (const [monthLabel, dateStatuses] of Array.from(byMonth.entries())) {
-    const docId = toDocId(monthLabel);
-    const monthDoc = await getDoc<{ records: AttendanceRecord[] }>("monthlyAttendance", docId, true);
-    if (!monthDoc || !Array.isArray(monthDoc.records)) continue;
+  await applyDateStatusesAcrossMonths({ userName, employeeCode, items, bankHolidays, companyHolidays });
+}
 
-    const updated = monthDoc.records.map((record) =>
-      recordMatchesEmployee(record, userName, employeeCode)
-        ? mergeMonthlyRecordWithLeaveDates({
-            record,
-            monthLabel,
-            dateStatuses,
-            bankHolidays,
-            companyHolidays,
-          })
-        : record
-    );
+export async function applyWfhDailyStatusAcrossMonths(params: {
+  userName: string;
+  employeeCode?: string;
+  fromDate: string;
+  toDate: string;
+  bankHolidays: string[];
+  companyHolidays: string[];
+}): Promise<void> {
+  const { userName, employeeCode, fromDate, toDate, bankHolidays, companyHolidays } = params;
+  const workingDates = listDateRange(fromDate, toDate).filter(
+    (d) => !isAttendanceHoliday(d, bankHolidays, companyHolidays)
+  );
+  if (workingDates.length === 0) return;
 
-    await updateDoc("monthlyAttendance", docId, {
-      records: updated as unknown as Record<string, unknown>[],
-    });
-  }
+  const items: DailyStatusUpdateItem[] = workingDates.map((dateStr) => ({
+    date: dateStr,
+    status: "wfh",
+  }));
+
+  await applyDateStatusesAcrossMonths({ userName, employeeCode, items, bankHolidays, companyHolidays });
 }

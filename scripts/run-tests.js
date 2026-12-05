@@ -1271,6 +1271,37 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected payslipDispatch to query leaveRequests (not leaves) and scheduler to expose idempotent catch-up"
   );
   console.log("[PASS] 5th-day 5 PM auto-payslip schedule window, leaveRequests dispatch & catch-up checks");
+
+  // 32. WFH approval daily sync, summary preservation & force-dynamic checks
+  const wfhMergedSummary = leaveSrv.mergeMonthlyRecordWithLeaveDates({
+    record: {
+      employeeCode: "DX-011",
+      employeeName: "Ravi Nair",
+      present: 21,
+      absent: 0,
+      leaves: 1,
+      balance: 0,
+      daily: [],
+    },
+    monthLabel: "Dec 2026",
+    dateStatuses: [{ date: "2026-12-05", status: "wfh" }],
+    bankHolidays: [],
+    companyHolidays: [],
+  });
+  const wfhRouteSrc = fs.readFileSync(path.join(process.cwd(), "app", "api", "work-from-home", "route.ts"), "utf8");
+  const leaveSvcSrc = fs.readFileSync(path.join(process.cwd(), "lib", "leaveService.ts"), "utf8");
+  assert(
+    wfhMergedSummary.present === 21 &&
+      wfhMergedSummary.daily.length === 1 &&
+      wfhMergedSummary.daily[0].status === "wfh" &&
+      wfhMergedSummary.daily[0].isManual === true &&
+      wfhRouteSrc.includes('export const dynamic = "force-dynamic"') &&
+      wfhRouteSrc.includes("alreadyProcessed") &&
+      wfhRouteSrc.includes("updatedWfh") &&
+      leaveSvcSrc.includes("applyWfhDailyStatusAcrossMonths"),
+    "Expected WFH approval to preserve summary present count, mark daily wfh, and enforce fresh uncached reads + idempotency"
+  );
+  console.log("[PASS] WFH approval daily sync, summary preservation & force-dynamic checks");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

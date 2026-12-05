@@ -964,7 +964,7 @@ export default function AdminPage() {
   const fetchWfh = useCallback(async () => {
     setLoadingWfh(true);
     try {
-      const res = await fetch("/api/work-from-home");
+      const res = await fetch("/api/work-from-home", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       setWfhRequests(data.wfh || []);
@@ -2174,14 +2174,34 @@ export default function AdminPage() {
   ) {
     setUpdatingWfh(wfhId);
     try {
-      await fetch("/api/work-from-home", {
+      const res = await fetch("/api/work-from-home", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ wfhId, userId, status }),
       });
-      fetchWfh();
-      fetchMonthlyAttendance();
-      fetchAttendanceLogs();
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setWfhRequests((prev) =>
+          prev.map((w) =>
+            w.id === wfhId
+              ? {
+                  ...w,
+                  status,
+                  ...(typeof data.updatedWfh?.appliedPresent === "number"
+                    ? { appliedPresent: data.updatedWfh.appliedPresent }
+                    : {}),
+                }
+              : w
+          )
+        );
+      }
+      await Promise.all([
+        fetchWfh(),
+        fetchLeaves(),
+        fetchEmployees(),
+        fetchMonthlyAttendance(),
+        fetchAttendanceLogs(),
+      ]);
     } finally {
       setUpdatingWfh(null);
     }
@@ -2222,14 +2242,17 @@ export default function AdminPage() {
   async function confirmWfhDeletion(wfhId: string) {
     setConfirmingWfhDeletion(wfhId);
     try {
-      await fetch("/api/work-from-home", {
+      const res = await fetch("/api/work-from-home", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "confirm_deletion", wfhId }),
       });
-      fetchWfh();
-      fetchMonthlyAttendance();
-      fetchAttendanceLogs();
+      if (res.ok) {
+        setWfhRequests((prev) =>
+          prev.map((w) => (w.id === wfhId ? { ...w, deletionRequested: true, deletionStatus: "approved" } : w))
+        );
+      }
+      await Promise.all([fetchWfh(), fetchMonthlyAttendance(), fetchAttendanceLogs()]);
     } finally {
       setConfirmingWfhDeletion(null);
     }
@@ -2266,13 +2289,17 @@ export default function AdminPage() {
   async function rejectWfhDeletion(wfhId: string) {
     setRejectingWfhDeletion(wfhId);
     try {
-      await fetch("/api/work-from-home", {
+      const res = await fetch("/api/work-from-home", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "reject_deletion", wfhId }),
       });
-      fetchWfh();
-      fetchAttendanceLogs();
+      if (res.ok) {
+        setWfhRequests((prev) =>
+          prev.map((w) => (w.id === wfhId ? { ...w, deletionRequested: true, deletionStatus: "rejected" } : w))
+        );
+      }
+      await Promise.all([fetchWfh(), fetchAttendanceLogs()]);
     } finally {
       setRejectingWfhDeletion(null);
     }

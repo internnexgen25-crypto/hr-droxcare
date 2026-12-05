@@ -18,7 +18,11 @@ import {
   countWorkingDays,
   getEmployeeLeaveLimit,
 } from "@/lib/leaveCalculation";
-import { adjustMonthlyAttendanceForRange, applyLeaveDailyStatusAcrossMonths } from "@/lib/leaveServer";
+import {
+  adjustMonthlyAttendanceForRange,
+  applyLeaveDailyStatusAcrossMonths,
+  applyWfhDailyStatusAcrossMonths,
+} from "@/lib/leaveServer";
 import type { LeaveRequest, Policies, WfhRequest, User } from "@/lib/types";
 import type { MonthlyAttendanceData } from "@/types/attendance";
 
@@ -467,13 +471,14 @@ export async function processWfhAction(
 
     const wfhRequest = await getDoc<Omit<WfhRequest, "id">>(
       "wfhRequests",
-      tokenData.leaveRequestId
+      tokenData.leaveRequestId,
+      true
     );
-    if (!wfhRequest) {
+    if (!wfhRequest || (wfhRequest.status && wfhRequest.status !== "pending")) {
       return { success: false };
     }
 
-    const policiesDoc = await getDoc<Policies>("policies", "default");
+    const policiesDoc = await getDoc<Policies>("policies", "default", true);
     const bankHolidays = policiesDoc?.bankHolidays || [];
     const companyHolidays = policiesDoc?.companyHolidays || [];
     const workingDays = countWorkingDays(
@@ -488,14 +493,18 @@ export async function processWfhAction(
     await updateDoc("wfhRequests", tokenData.leaveRequestId, {
       status: newStatus,
       appliedPresent,
+      reviewedBy: adminName,
+      reviewedAt: new Date().toISOString(),
     });
 
-    const user = await getDoc<User>("users", wfhRequest.userId);
+    const user = await getDoc<User>("users", wfhRequest.userId, true);
     const employeeDisplayName = user?.name || "Employee";
+    const employeeCode = user?.employeeCode || user?.empCode;
 
     if (newStatus === "approved" && user?.name) {
       await adjustMonthlyAttendanceForRange({
         userName: user.name,
+        employeeCode,
         fromDate: wfhRequest.fromDate,
         toDate: wfhRequest.toDate,
         bankHolidays,
@@ -504,16 +513,28 @@ export async function processWfhAction(
         totalAbsentDelta: 0,
         totalPresentDelta: appliedPresent,
       });
+      await applyWfhDailyStatusAcrossMonths({
+        userName: user.name,
+        employeeCode,
+        fromDate: wfhRequest.fromDate,
+        toDate: wfhRequest.toDate,
+        bankHolidays,
+        companyHolidays,
+      });
     }
 
-    await sendWfhStatusEmail(
-      employeeDisplayName,
-      tokenData.userEmail || user?.email || "",
-      wfhRequest.fromDate,
-      wfhRequest.toDate,
-      newStatus as "approved" | "rejected",
-      adminName
-    );
+    try {
+      await sendWfhStatusEmail(
+        employeeDisplayName,
+        tokenData.userEmail || user?.email || "",
+        wfhRequest.fromDate,
+        wfhRequest.toDate,
+        newStatus as "approved" | "rejected",
+        adminName
+      );
+    } catch (mailErr) {
+      console.warn("Failed to send WFH status email:", mailErr);
+    }
 
     await recordAuditLog({
       editorId: "email-action",

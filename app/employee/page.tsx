@@ -281,7 +281,7 @@ export default function EmployeePage() {
   const fetchWfh = useCallback(async (userId: string) => {
     setLoadingWfh(true);
     try {
-      const res = await fetch(`/api/work-from-home?userId=${userId}`);
+      const res = await fetch(`/api/work-from-home?userId=${userId}`, { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       setMyWfh(data.wfh || []);

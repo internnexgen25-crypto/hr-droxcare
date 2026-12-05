@@ -5,9 +5,10 @@ import { isPredefinedBankHoliday } from "@/lib/bankHolidays";
 import { notifyAdminAboutWfhRequest } from "@/lib/leaveService";
 import { sendWfhStatusEmail } from "@/lib/emailService";
 import { recordAuditLog } from "@/lib/auditLogger";
-import { adjustMonthlyAttendanceForRange } from "@/lib/leaveServer";
-import { computeCountsFromDaily } from "@/lib/attendanceCount";
+import { adjustMonthlyAttendanceForRange, applyWfhDailyStatusAcrossMonths } from "@/lib/leaveServer";
 import { requireAdmin, requireAuth } from "@/lib/authServer";
+
+export const dynamic = "force-dynamic";
 
 /** Count calendar days between two YYYY-MM-DD strings, inclusive. */
 function countDays(fromDate: string, toDate: string): number {
@@ -90,11 +91,11 @@ async function adjustMonthlyAttendance(
   deltaAbsent = 0
 ): Promise<void> {
   const docId = toDocId(monthLabel);
-  let monthDoc = await getDoc<{ monthLabel: string; rawRange: string; fileName: string; records: AttRecord[] }>("monthlyAttendance", docId);
+  let monthDoc = await getDoc<{ monthLabel: string; rawRange: string; fileName: string; records: AttRecord[] }>("monthlyAttendance", docId, true);
 
   if (!monthDoc) {
     // Build a zero-filled roster from the most recent uploaded month
-    const allMonths = await getCollection<{ monthLabel: string; rawRange: string; fileName: string; records: AttRecord[] }>("monthlyAttendance");
+    const allMonths = await getCollection<{ monthLabel: string; rawRange: string; fileName: string; records: AttRecord[] }>("monthlyAttendance", undefined, true);
     const lastMonth = allMonths.length > 0 ? allMonths[allMonths.length - 1] : null;
     const templateRecords: AttRecord[] = (lastMonth?.records ?? []).map((r) => ({
       ...r,
@@ -109,7 +110,7 @@ async function adjustMonthlyAttendance(
       templateRecords.push({ employeeCode: "—", employeeName: userName, present: 0, absent: 0, leaves: 0, balance: 0 });
     }
     await updateDoc("monthlyAttendance", docId, { monthLabel, rawRange: "", fileName: "wfh-generated", records: templateRecords as unknown as Record<string, unknown>[] });
-    monthDoc = await getDoc("monthlyAttendance", docId);
+    monthDoc = await getDoc("monthlyAttendance", docId, true);
   }
 
   if (!monthDoc) return;
@@ -150,94 +151,6 @@ async function adjustMonthlyAttendance(
   await updateDoc("monthlyAttendance", docId, { records: updated as unknown as Record<string, unknown>[] });
 }
 
-function listDateRange(fromDate: string, toDate: string): string[] {
-  const [safeFrom, safeTo] = fromDate <= toDate ? [fromDate, toDate] : [toDate, fromDate];
-  const start = new Date(safeFrom + "T00:00:00");
-  const end = new Date(safeTo + "T00:00:00");
-  const dates: string[] = [];
-  const current = new Date(start);
-  while (current <= end) {
-    const yyyy = current.getFullYear();
-    const mm = String(current.getMonth() + 1).padStart(2, "0");
-    const dd = String(current.getDate()).padStart(2, "0");
-    dates.push(`${yyyy}-${mm}-${dd}`);
-    current.setDate(current.getDate() + 1);
-  }
-  return dates;
-}
-
-function filterDatesForMonth(monthLabel: string, dates: string[]): string[] {
-  const base = new Date("01 " + monthLabel);
-  if (Number.isNaN(base.getTime())) return dates;
-  const targetYear = base.getFullYear();
-  const targetMonth = base.getMonth();
-  return dates.filter((dateStr) => {
-    const date = new Date(dateStr + "T00:00:00");
-    return date.getFullYear() === targetYear && date.getMonth() === targetMonth;
-  });
-}
-
-function isHolidayDate(
-  dateStr: string,
-  bankHolidays: string[],
-  companyHolidays: string[]
-): boolean {
-  return isPredefinedBankHoliday(dateStr) || bankHolidays.includes(dateStr) || companyHolidays.includes(dateStr);
-}
-
-async function updateMonthlyDailyStatus(
-  userName: string,
-  monthLabel: string,
-  fromDate: string,
-  toDate: string,
-  status: "leave" | "wfh",
-  bankHolidays: string[],
-  companyHolidays: string[]
-): Promise<void> {
-  const docId = toDocId(monthLabel);
-  let monthDoc = await getDoc<{ monthLabel: string; rawRange: string; fileName: string; records: AttRecord[] }>(
-    "monthlyAttendance",
-    docId
-  );
-
-  if (!monthDoc) {
-    await adjustMonthlyAttendance(userName, monthLabel, 0, 0, 0);
-    monthDoc = await getDoc("monthlyAttendance", docId);
-  }
-
-  if (!monthDoc || !Array.isArray(monthDoc.records)) return;
-
-  const nameLower = normalizeName(userName);
-  const dates = filterDatesForMonth(monthLabel, listDateRange(fromDate, toDate));
-  const updated = (monthDoc.records as AttRecord[]).map((record) => {
-    if (normalizeName(record.employeeName) !== nameLower) return record;
-    const daily = Array.isArray(record.daily) ? [...record.daily] : [];
-    const byDate = new Map(daily.map((entry) => [entry.date, entry]));
-    for (const dateStr of dates) {
-      if (isHolidayDate(dateStr, bankHolidays, companyHolidays)) continue;
-      const existing = byDate.get(dateStr);
-      if (existing) {
-        byDate.set(dateStr, { ...existing, status, time: "" });
-      } else {
-        byDate.set(dateStr, { date: dateStr, time: "", status });
-      }
-    }
-    const mergedDaily = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
-    return {
-      ...record,
-      daily: mergedDaily,
-      ...computeCountsFromDaily({
-        daily: mergedDaily,
-        monthLabel,
-        bankHolidays,
-        companyHolidays,
-      }),
-    };
-  });
-
-  await updateDoc("monthlyAttendance", docId, { records: updated as unknown as Record<string, unknown>[] });
-}
-
 // GET /api/work-from-home — get all WFH requests (admin) or by userId (employee)
 export async function GET(req: NextRequest) {
   try {
@@ -248,11 +161,16 @@ export async function GET(req: NextRequest) {
     const requestedUserId = searchParams.get("userId");
     const targetUserId = auth.user.role === "admin" ? requestedUserId : auth.user.id;
 
+    // Force refresh so status updates made from email links or another instance show immediately
+    const allWfh = await getCollection<Omit<WfhRequest, "id">>("wfhRequests", "-fromDate", true);
     const wfh = targetUserId
-      ? await queryCollection<Omit<WfhRequest, "id">>("wfhRequests", "userId", targetUserId, "-fromDate")
-      : await getCollection<Omit<WfhRequest, "id">>("wfhRequests", "-fromDate");
+      ? allWfh.filter((item) => item.userId === targetUserId)
+      : allWfh;
 
-    return NextResponse.json({ wfh }, { status: 200 });
+    return NextResponse.json(
+      { wfh },
+      { status: 200, headers: { "Cache-Control": "no-store, max-age=0" } }
+    );
   } catch (error) {
     console.error("Get WFH error:", error);
     return NextResponse.json({ error: "Internal server error." }, { status: 500 });
@@ -340,7 +258,7 @@ export async function POST(req: NextRequest) {
               totalAbsentDelta: 0,
               totalPresentDelta: -(originalReq.appliedPresent ?? 0),
             });
-            const spannedMonths = await adjustMonthlyAttendanceForRange({
+            await adjustMonthlyAttendanceForRange({
               userName: userDoc.name,
               fromDate,
               toDate,
@@ -350,9 +268,13 @@ export async function POST(req: NextRequest) {
               totalAbsentDelta: 0,
               totalPresentDelta: appliedPresent,
             });
-            for (const m of spannedMonths) {
-              await updateMonthlyDailyStatus(userDoc.name, m, fromDate, toDate, "wfh", bankHolidays, companyHolidays);
-            }
+            await applyWfhDailyStatusAcrossMonths({
+              userName: userDoc.name,
+              fromDate,
+              toDate,
+              bankHolidays,
+              companyHolidays,
+            });
           }
           // Hide original from both admin and employee
           await updateDoc("wfhRequests", modificationOf, { 
@@ -509,7 +431,7 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: "wfhId is required." }, { status: 400 });
       }
 
-      const wfh = await getDoc<{ userId: string; fromDate: string; toDate: string; status: string; appliedPresent?: number }>("wfhRequests", wfhId);
+      const wfh = await getDoc<{ userId: string; fromDate: string; toDate: string; status: string; appliedPresent?: number }>("wfhRequests", wfhId, true);
       if (!wfh) {
         return NextResponse.json({ error: "WFH request not found." }, { status: 404 });
       }
@@ -598,15 +520,64 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    const wfhRequest = await getDoc<{ fromDate: string; toDate: string; status?: string }>("wfhRequests", wfhId);
-    const previousWfhStatus = wfhRequest?.status || "pending";
-    const policiesDoc = await getDoc<{ bankHolidays?: string[]; companyHolidays?: string[] }>("policies", "default");
+    const wfhRequest = await getDoc<{
+      userId: string;
+      fromDate: string;
+      toDate: string;
+      status?: string;
+      appliedPresent?: number;
+    }>("wfhRequests", wfhId, true);
+
+    if (!wfhRequest) {
+      return NextResponse.json({ error: "WFH request not found." }, { status: 404 });
+    }
+
+    const previousWfhStatus = wfhRequest.status || "pending";
+    if (previousWfhStatus === status) {
+      return NextResponse.json(
+        {
+          message: `WFH request is already ${status}.`,
+          alreadyProcessed: true,
+          emailSent: false,
+          updatedWfh: {
+            id: wfhId,
+            status,
+            appliedPresent: wfhRequest.appliedPresent ?? 0,
+          },
+        },
+        { status: 200 }
+      );
+    }
+
+    const effectiveUserId = wfhRequest.userId || userId;
+    const [policiesDoc, wfhUserDoc] = await Promise.all([
+      getDoc<{ annualLeaves?: number; bankHolidays?: string[]; companyHolidays?: string[] }>("policies", "default", true),
+      getDoc<User>("users", effectiveUserId, true),
+    ]);
     const bankHolidays = policiesDoc?.bankHolidays ?? [];
     const companyHolidays = policiesDoc?.companyHolidays ?? [];
-    const days = wfhRequest ? countDays(wfhRequest.fromDate, wfhRequest.toDate) : 1;
-    const workingDays = wfhRequest
-      ? countWorkingDays(wfhRequest.fromDate, wfhRequest.toDate, bankHolidays, companyHolidays)
-      : days;
+    const cap = typeof policiesDoc?.annualLeaves === "number" ? policiesDoc.annualLeaves : Number.MAX_SAFE_INTEGER;
+    const workingDays = countWorkingDays(wfhRequest.fromDate, wfhRequest.toDate, bankHolidays, companyHolidays);
+    const employeeCode = wfhUserDoc?.employeeCode || wfhUserDoc?.empCode;
+
+    // Revert previously applied present days if flipping approved -> rejected
+    if (previousWfhStatus === "approved" && status === "rejected" && wfhUserDoc?.name) {
+      const prevPresent = wfhRequest.appliedPresent ?? workingDays;
+      if (prevPresent > 0) {
+        await adjustMonthlyAttendanceForRange({
+          userName: wfhUserDoc.name,
+          employeeCode,
+          fromDate: wfhRequest.fromDate,
+          toDate: wfhRequest.toDate,
+          bankHolidays,
+          companyHolidays,
+          totalLeavesDelta: 0,
+          totalAbsentDelta: 0,
+          totalPresentDelta: -prevPresent,
+        });
+      }
+    }
+
     const appliedPresent = status === "approved" ? workingDays : 0;
 
     await updateDoc("wfhRequests", wfhId, {
@@ -616,41 +587,32 @@ export async function PATCH(req: NextRequest) {
       reviewedAt: new Date().toISOString(),
     });
 
-    if (status === "approved") {
-      const userDoc = await getDoc<{ name: string }>("users", userId);
-      if (userDoc?.name && wfhRequest) {
-        const spannedMonths = await adjustMonthlyAttendanceForRange({
-          userName: userDoc.name,
-          fromDate: wfhRequest.fromDate,
-          toDate: wfhRequest.toDate,
-          bankHolidays,
-          companyHolidays,
-          totalLeavesDelta: 0,
-          totalAbsentDelta: 0,
-          totalPresentDelta: appliedPresent,
-        });
-        for (const m of spannedMonths) {
-          await updateMonthlyDailyStatus(
-            userDoc.name,
-            m,
-            wfhRequest.fromDate,
-            wfhRequest.toDate,
-            "wfh",
-            bankHolidays,
-            companyHolidays
-          );
-        }
-      }
+    if (status === "approved" && wfhUserDoc?.name) {
+      await adjustMonthlyAttendanceForRange({
+        userName: wfhUserDoc.name,
+        employeeCode,
+        fromDate: wfhRequest.fromDate,
+        toDate: wfhRequest.toDate,
+        bankHolidays,
+        companyHolidays,
+        totalLeavesDelta: 0,
+        totalAbsentDelta: 0,
+        totalPresentDelta: appliedPresent,
+      });
+      await applyWfhDailyStatusAcrossMonths({
+        userName: wfhUserDoc.name,
+        employeeCode,
+        fromDate: wfhRequest.fromDate,
+        toDate: wfhRequest.toDate,
+        bankHolidays,
+        companyHolidays,
+      });
     }
 
     // Handle overlap with leave requests when WFH is approved
-    if (status === "approved" && wfhRequest) {
-      const policiesDoc = await getDoc<{ annualLeaves?: number; bankHolidays?: string[]; companyHolidays?: string[] }>("policies", "default");
-      const cap = typeof policiesDoc?.annualLeaves === "number" ? policiesDoc.annualLeaves : Number.MAX_SAFE_INTEGER;
-      const bankHolidays = policiesDoc?.bankHolidays ?? [];
-      const companyHolidays = policiesDoc?.companyHolidays ?? [];
-
-      const leaves = await queryCollection<Record<string, unknown>>("leaveRequests", "userId", userId);
+    if (status === "approved") {
+      const allLeaves = await getCollection<Record<string, unknown>>("leaveRequests", undefined, true);
+      const leaves = allLeaves.filter((l) => l.userId === effectiveUserId);
       for (const leave of leaves) {
         if (leave.status !== "approved" && leave.status !== "rejected") continue;
         if (leave.deletionRequested) continue;
@@ -678,7 +640,7 @@ export async function PATCH(req: NextRequest) {
           if (overlapAbsent > 0) await incrementField("users", String(leave.userId), "absentDays", -overlapAbsent);
         }
 
-        const userDoc = await getDoc<{ name: string }>("users", String(leave.userId));
+        const userDoc = await getDoc<{ name: string }>("users", String(leave.userId), true);
         if (userDoc?.name) {
           const targetMonth = toMonthLabel(overlap[0]);
           if (leave.status === "approved") {
@@ -694,30 +656,34 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
-    const wfhUserDoc = await getDoc<User>("users", userId);
     let emailSent = false;
     let emailError = "";
-    if (wfhUserDoc?.email && wfhRequest) {
-      emailSent = await sendWfhStatusEmail(
-        wfhUserDoc.name || "Employee",
-        wfhUserDoc.email,
-        wfhRequest.fromDate,
-        wfhRequest.toDate,
-        status,
-        auth.user.name || "Administrator"
-      );
-      if (!emailSent) {
-        emailError = `SMTP failed to send notification email to ${wfhUserDoc.email}.`;
+    if (wfhUserDoc?.email) {
+      try {
+        emailSent = await sendWfhStatusEmail(
+          wfhUserDoc.name || "Employee",
+          wfhUserDoc.email,
+          wfhRequest.fromDate,
+          wfhRequest.toDate,
+          status,
+          auth.user.name || "Administrator"
+        );
+        if (!emailSent) {
+          emailError = `SMTP failed to send notification email to ${wfhUserDoc.email}.`;
+        }
+      } catch (mailErr) {
+        emailSent = false;
+        emailError = mailErr instanceof Error ? mailErr.message : "Email dispatch failed.";
       }
-    } else if (!wfhUserDoc?.email) {
+    } else {
       emailError = "Employee has no registered email address.";
     }
 
-    if (wfhUserDoc && wfhRequest) {
+    if (wfhUserDoc) {
       await recordAuditLog({
         editorId: auth.user.id,
         editorName: auth.user.name || "Administrator",
-        employeeCode: wfhUserDoc.employeeCode || wfhUserDoc.empCode || "—",
+        employeeCode: employeeCode || "—",
         employeeName: wfhUserDoc.name || "Employee",
         date: `${wfhRequest.fromDate} to ${wfhRequest.toDate}`,
         field: "WFH Request",
@@ -728,7 +694,16 @@ export async function PATCH(req: NextRequest) {
     }
 
     return NextResponse.json(
-      { message: `WFH request ${status}.`, emailSent, ...(emailError ? { emailError } : {}) },
+      {
+        message: `WFH request ${status}.`,
+        emailSent,
+        ...(emailError ? { emailError } : {}),
+        updatedWfh: {
+          id: wfhId,
+          status,
+          appliedPresent,
+        },
+      },
       { status: 200 }
     );
   } catch (error) {
@@ -759,7 +734,7 @@ export async function DELETE(req: NextRequest) {
     const skipRevert = !!body.skipRevert;
 
     for (const id of ids) {
-      const wfh = await getDoc<{ userId: string; fromDate: string; toDate: string; status: string; appliedPresent?: number }>("wfhRequests", id);
+      const wfh = await getDoc<{ userId: string; fromDate: string; toDate: string; status: string; appliedPresent?: number }>("wfhRequests", id, true);
 
       if (!wfh) continue;
 
