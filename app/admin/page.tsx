@@ -35,6 +35,7 @@ import { getEmployeeSalarySummary, resolveEmployeeInHandSalary, scaleSalaryCompo
 import { sortAndFilterBySearch } from "@/lib/searchSort";
 import { calculateEmployeeLeaveStats } from "@/lib/leaveCalculation";
 import { createEmployeeReportPdfBytes } from "@/lib/employeeReportPdf";
+import { createMonthlyAttendanceReportPdfBytes, fetchPublicAssetBytes } from "@/lib/attendanceReportPdf";
 import { computeCountsFromDaily, mergeNormalizedAttendanceRecords, normalizeAttendanceName, safeLeavesCount } from "@/lib/attendanceCount";
 import { getNextAutoPayslipScheduleLabel } from "@/lib/payslipScheduleUtils";
 import { formatHolidayDateDisplay } from "@/lib/holidayScheduleUtils";
@@ -287,6 +288,7 @@ export default function AdminPage() {
   const [attendanceUploadMsg, setAttendanceUploadMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [parsingFile, setParsingFile] = useState(false);
   const [attendanceSearch, setAttendanceSearch] = useState("");
+  const [exportingAttendanceReport, setExportingAttendanceReport] = useState(false);
 
   // Employees tab
   const [empMonthFilter, setEmpMonthFilter] = useState<string | null>(null);
@@ -4688,6 +4690,72 @@ export default function AdminPage() {
                     className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold transition-colors disabled:opacity-50"
                   >
                     Sync Totals
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingAttendanceReport || filteredRecords.length === 0}
+                    onClick={async () => {
+                      if (!activeMonthData || filteredRecords.length === 0) return;
+                      setExportingAttendanceReport(true);
+                      setAttendanceUploadMsg(null);
+                      try {
+                        const empByCode = new Map<string, Omit<User, "password">>();
+                        const empByName = new Map<string, Omit<User, "password">>();
+                        for (const emp of activeEmployees) {
+                          const code = String((emp as any).employeeCode || (emp as any).empCode || "").trim().toLowerCase();
+                          if (code) empByCode.set(code, emp);
+                          const norm = normalizeAttendanceName(emp.name);
+                          if (norm) empByName.set(norm, emp);
+                        }
+
+                        const rows = filteredRecords.map((rec) => {
+                          const codeKey = String(rec.employeeCode || "").trim().toLowerCase();
+                          const matched =
+                            (codeKey ? empByCode.get(codeKey) : undefined) ??
+                            empByName.get(normalizeAttendanceName(rec.employeeName));
+                          return {
+                            employeeCode: rec.employeeCode || (matched as any)?.employeeCode || "-",
+                            employeeName: rec.employeeName,
+                            designation: matched?.designation || "",
+                            department: matched?.department || "",
+                            present: rec.present,
+                            leaves: rec.leaves,
+                            absent: rec.absent,
+                          };
+                        });
+
+                        const logoBytes = await fetchPublicAssetBytes("/icon-192.png");
+                        const pdfBytes = await createMonthlyAttendanceReportPdfBytes({
+                          monthLabel: activeMonthData.monthLabel,
+                          rawRange: activeMonthData.rawRange,
+                          fileName: activeMonthData.fileName,
+                          searchFilter: attendanceSearch.trim() || undefined,
+                          rows,
+                          logoBytes,
+                        });
+
+                        const blob = new Blob([Uint8Array.from(pdfBytes)], { type: "application/pdf" });
+                        const url = URL.createObjectURL(blob);
+                        const safeMonth = activeMonthData.monthLabel.replace(/[^a-zA-Z0-9_-]+/g, "_");
+                        const link = document.createElement("a");
+                        link.href = url;
+                        link.download = `Attendance_Report_${safeMonth}.pdf`;
+                        document.body.appendChild(link);
+                        link.click();
+                        document.body.removeChild(link);
+                        URL.revokeObjectURL(url);
+                      } catch {
+                        setAttendanceUploadMsg({ type: "error", text: "Failed to generate Attendance Report PDF." });
+                      } finally {
+                        setExportingAttendanceReport(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg bg-[#121214] hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition-colors disabled:opacity-50"
+                  >
+                    <svg className="w-4 h-4 text-[#FF8A4C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                    </svg>
+                    {exportingAttendanceReport ? "Generating PDF..." : "Download Report (PDF)"}
                   </button>
                   {/* Upload button */}
                   <label className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border-2 border-dashed cursor-pointer transition-colors text-sm font-semibold ${

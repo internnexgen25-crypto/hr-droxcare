@@ -1123,6 +1123,67 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected ADMS /iclock/cdata parser to handle tab ATTLOG and KV lines while skipping OPLOG"
   );
   console.log("[PASS] direct eSSL ADMS /iclock/cdata ATTLOG parser tests");
+
+  // 29. Monthly attendance report PDF & analytics stats tests
+  const attPdf = loadTsModule("lib/attendanceReportPdf.ts");
+  const { PDFDocument: AttPdfDocument } = require("pdf-lib");
+  const sampleRows = [
+    { employeeCode: "DX-001", employeeName: "Dharam Mehra", designation: "Asst. Manager", department: "Projects", present: 24, leaves: 1, absent: 0 },
+    { employeeCode: "DX-002", employeeName: "Sneha Patel", designation: "HR Executive", department: "HR", present: 21, leaves: 2, absent: 2 },
+    { employeeCode: "DX-003", employeeName: "Rohan Verma", designation: "Service Engineer", department: "Operations", present: 16, leaves: 1, absent: 8 },
+  ];
+  const attStats = attPdf.computeAttendanceReportStats(sampleRows);
+  assert(
+    attStats.totalStaff === 3 &&
+      attStats.totalPresent === 61 &&
+      attStats.totalLeaves === 4 &&
+      attStats.totalAbsent === 10 &&
+      attStats.presentRatePct === 81 &&
+      attStats.zeroAbsentCount === 1,
+    `Expected accurate aggregate attendance metrics, got ${JSON.stringify(attStats)}`
+  );
+
+  const smallPdfBytes = await attPdf.createMonthlyAttendanceReportPdfBytes({
+    monthLabel: "November 2026",
+    rawRange: "01 Nov 2026 - 30 Nov 2026",
+    rows: sampleRows,
+  });
+  const smallHeader = Buffer.from(smallPdfBytes.slice(0, 5)).toString("ascii");
+  const smallDoc = await AttPdfDocument.load(smallPdfBytes);
+  assert(
+    smallHeader === "%PDF-" && smallDoc.getPageCount() === 2,
+    `Expected 2-page valid PDF for 3 employees, got header=${smallHeader}, pages=${smallDoc.getPageCount()}`
+  );
+
+  const largeRoster = Array.from({ length: 32 }, (_, idx) => ({
+    employeeCode: `DX-${String(idx + 1).padStart(3, "0")}`,
+    employeeName: `Employee ${idx + 1}`,
+    designation: "Staff",
+    department: "Operations",
+    present: 22,
+    leaves: 2,
+    absent: idx % 3 === 0 ? 1 : 0,
+  }));
+  const largePdfBytes = await attPdf.createMonthlyAttendanceReportPdfBytes({
+    monthLabel: "December 2026",
+    rows: largeRoster,
+  });
+  const largeDoc = await AttPdfDocument.load(largePdfBytes);
+  assert(
+    largeDoc.getPageCount() === 3,
+    `Expected 3-page paginated PDF for 32 employees, got pages=${largeDoc.getPageCount()}`
+  );
+
+  const emptyPdfBytes = await attPdf.createMonthlyAttendanceReportPdfBytes({
+    monthLabel: "January 2027",
+    rows: [],
+  });
+  const emptyDoc = await AttPdfDocument.load(emptyPdfBytes);
+  assert(
+    emptyDoc.getPageCount() === 2,
+    `Expected 2-page PDF even for empty roster, got pages=${emptyDoc.getPageCount()}`
+  );
+  console.log("[PASS] monthly attendance report PDF & analytics stats tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);
