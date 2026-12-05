@@ -4,6 +4,7 @@ import { applyOverridesToPayslip, type PayslipRecord } from "@/lib/payroll";
 import { dispatchMonthlyPayslips } from "@/lib/payslipDispatch";
 import { requireAdmin, requireAuth } from "@/lib/authServer";
 
+export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 /**

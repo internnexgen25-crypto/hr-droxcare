@@ -52,26 +52,35 @@ export function formatPayslipMonthKey(year: number, month: number): string {
   return `${year}-${String(month).padStart(2, "0")}`;
 }
 
-/**
- * Extract the calendar year and 1-based month in the given IANA timezone.
- */
-function getZonedYearMonth(
+function getZonedDateTimeParts(
   date: Date,
   timeZone: string = AUTO_PAYSLIP_TIMEZONE
-): { year: number; month: number; day: number } {
+): { year: number; month: number; day: number; hour: number; minute: number } {
   try {
     const parts = new Intl.DateTimeFormat("en-US", {
       timeZone,
       year: "numeric",
       month: "numeric",
       day: "numeric",
+      hour: "numeric",
+      minute: "numeric",
+      hour12: false,
     }).formatToParts(date);
 
     const year = Number(parts.find((p) => p.type === "year")?.value);
     const month = Number(parts.find((p) => p.type === "month")?.value);
     const day = Number(parts.find((p) => p.type === "day")?.value);
-    if (Number.isFinite(year) && Number.isFinite(month) && Number.isFinite(day)) {
-      return { year, month, day };
+    const rawHour = Number(parts.find((p) => p.type === "hour")?.value);
+    const minute = Number(parts.find((p) => p.type === "minute")?.value);
+    const hour = rawHour === 24 ? 0 : rawHour;
+    if (
+      Number.isFinite(year) &&
+      Number.isFinite(month) &&
+      Number.isFinite(day) &&
+      Number.isFinite(hour) &&
+      Number.isFinite(minute)
+    ) {
+      return { year, month, day, hour, minute };
     }
   } catch {
     // Fallback to local clock if timezone formatting fails
@@ -81,7 +90,34 @@ function getZonedYearMonth(
     year: date.getFullYear(),
     month: date.getMonth() + 1,
     day: date.getDate(),
+    hour: date.getHours(),
+    minute: date.getMinutes(),
   };
+}
+
+/**
+ * Extract the calendar year and 1-based month in the given IANA timezone.
+ */
+function getZonedYearMonth(
+  date: Date,
+  timeZone: string = AUTO_PAYSLIP_TIMEZONE
+): { year: number; month: number; day: number } {
+  const { year, month, day } = getZonedDateTimeParts(date, timeZone);
+  return { year, month, day };
+}
+
+/**
+ * Return true once the current month's 5th-day 5:00 PM IST scheduled release window
+ * has arrived (day > 5, or day === 5 and time >= 17:00 in timeZone).
+ */
+export function isScheduledAutoPayslipWindowReached(
+  referenceDate: Date = new Date(),
+  timeZone: string = AUTO_PAYSLIP_TIMEZONE
+): boolean {
+  const { day, hour, minute } = getZonedDateTimeParts(referenceDate, timeZone);
+  if (day > AUTO_PAYSLIP_DAY_OF_MONTH) return true;
+  if (day < AUTO_PAYSLIP_DAY_OF_MONTH) return false;
+  return hour > AUTO_PAYSLIP_HOUR || (hour === AUTO_PAYSLIP_HOUR && minute >= AUTO_PAYSLIP_MINUTE);
 }
 
 /**

@@ -298,6 +298,23 @@ export default function AdminPage() {
   const [payslipGroups, setPayslipGroups] = useState<PayslipMonthGroup[]>([]);
   const [sendingPayslipEmails, setSendingPayslipEmails] = useState(false);
   const [payslipEmailMsg, setPayslipEmailMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [autoDispatchStatus, setAutoDispatchStatus] = useState<{
+    targetMonthLabel: string;
+    windowDue: boolean;
+    smtpConfigured: boolean;
+    cronSecretConfigured: boolean;
+    lastRun: {
+      sentCount?: number;
+      skippedCount?: number;
+      failedCount?: number;
+      totalPayslips?: number;
+      lastRunAt?: string;
+      inProgress?: boolean;
+      message?: string;
+    } | null;
+  } | null>(null);
+  const [runningAutoCatchup, setRunningAutoCatchup] = useState(false);
+  const [autoCatchupAttempted, setAutoCatchupAttempted] = useState(false);
 
   // Month deletion confirm
   const [deletingMonth, setDeletingMonth] = useState<string | null>(null);
@@ -1119,9 +1136,27 @@ export default function AdminPage() {
   };
 
   // ─── Fetch generated payslips ─────────────────────────────────────────────
+  const fetchAutoDispatchStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/cron/payroll?status=1", { cache: "no-store" });
+      if (!res.ok) return null;
+      const data = await res.json();
+      setAutoDispatchStatus(data);
+      return data as {
+        targetMonthLabel: string;
+        windowDue: boolean;
+        smtpConfigured: boolean;
+        cronSecretConfigured: boolean;
+        lastRun: { sentCount?: number; inProgress?: boolean } | null;
+      };
+    } catch {
+      return null;
+    }
+  }, []);
+
   const fetchPayslipGroups = useCallback(async () => {
     try {
-      const res = await fetch("/api/payslips");
+      const res = await fetch("/api/payslips", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       const groups = (data.payslips ?? []) as PayslipMonthGroup[];
@@ -1182,11 +1217,39 @@ export default function AdminPage() {
       fetchEmployees();
     }
     if (activeTab === "policies") fetchPolicies();
-    if (activeTab === "payslip") fetchPayslipGroups();
+    if (activeTab === "payslip") {
+      fetchPayslipGroups();
+      fetchAutoDispatchStatus().then(async (statusData) => {
+        if (
+          statusData &&
+          statusData.windowDue &&
+          statusData.smtpConfigured &&
+          !autoCatchupAttempted &&
+          !statusData.lastRun?.inProgress &&
+          !(statusData.lastRun?.sentCount && statusData.lastRun.sentCount > 0)
+        ) {
+          setAutoCatchupAttempted(true);
+          setRunningAutoCatchup(true);
+          try {
+            const catchupRes = await fetch("/api/cron/payroll?catchup=1", { cache: "no-store" });
+            const catchupData = await catchupRes.json().catch(() => null);
+            if (catchupData?.triggered) {
+              await Promise.all([fetchAutoDispatchStatus(), fetchPayslipGroups()]);
+              setPayslipEmailMsg({
+                type: (catchupData.result?.sentCount ?? 0) > 0 ? "success" : "error",
+                text: `5:00 PM Auto-Dispatch (${statusData.targetMonthLabel}): ${catchupData.reason}`,
+              });
+            }
+          } finally {
+            setRunningAutoCatchup(false);
+          }
+        }
+      });
+    }
     if (activeTab === "logs") fetchAttendanceLogs();
     if (activeTab === "history") { fetchYearHistory(); fetchEmployees(); fetchPolicies(); }
     if (activeTab === "add-employee") { fetchEmployees(); fetchPolicies(); }
-  }, [currentUser, activeTab, fetchAttendanceLogs, fetchEmployees, fetchLeaves, fetchPayslipGroups, fetchPolicies, fetchResignations, fetchWfh, fetchYearHistory]);
+  }, [currentUser, activeTab, autoCatchupAttempted, fetchAttendanceLogs, fetchAutoDispatchStatus, fetchEmployees, fetchLeaves, fetchPayslipGroups, fetchPolicies, fetchResignations, fetchWfh, fetchYearHistory]);
 
   useEffect(() => {
     setLogsPage(1);
@@ -4391,7 +4454,67 @@ export default function AdminPage() {
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                         Auto-email: 5th of every month at 5:00 PM IST ({getNextAutoPayslipScheduleLabel()})
                       </span>
+                      {autoDispatchStatus && (
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                            !autoDispatchStatus.smtpConfigured
+                              ? "bg-rose-50 text-rose-700 border-rose-200"
+                              : (autoDispatchStatus.lastRun?.sentCount ?? 0) > 0
+                              ? "bg-blue-50 text-blue-700 border-blue-200"
+                              : autoDispatchStatus.windowDue
+                              ? "bg-amber-50 text-amber-800 border-amber-200"
+                              : "bg-slate-50 text-slate-600 border-slate-200"
+                          }`}
+                        >
+                          {!autoDispatchStatus.smtpConfigured
+                            ? "SMTP env vars missing (emails disabled)"
+                            : (autoDispatchStatus.lastRun?.sentCount ?? 0) > 0
+                            ? `${autoDispatchStatus.targetMonthLabel}: ${autoDispatchStatus.lastRun?.sentCount} auto-sent`
+                            : runningAutoCatchup
+                            ? `Dispatching ${autoDispatchStatus.targetMonthLabel}...`
+                            : autoDispatchStatus.windowDue
+                            ? `${autoDispatchStatus.targetMonthLabel} 5 PM run pending`
+                            : `Target: ${autoDispatchStatus.targetMonthLabel}`}
+                        </span>
+                      )}
+                      {autoDispatchStatus?.windowDue &&
+                        autoDispatchStatus.smtpConfigured &&
+                        !(autoDispatchStatus.lastRun?.sentCount && autoDispatchStatus.lastRun.sentCount > 0) && (
+                          <button
+                            type="button"
+                            disabled={runningAutoCatchup || sendingPayslipEmails}
+                            onClick={async () => {
+                              setRunningAutoCatchup(true);
+                              setPayslipEmailMsg(null);
+                              try {
+                                const res = await fetch("/api/cron/payroll", {
+                                  method: "POST",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({}),
+                                });
+                                const data = await res.json();
+                                await Promise.all([fetchAutoDispatchStatus(), fetchPayslipGroups()]);
+                                setPayslipEmailMsg({
+                                  type: res.ok && (data.sentCount ?? 0) > 0 ? "success" : "error",
+                                  text: data.message || data.error || "Auto-dispatch finished.",
+                                });
+                              } catch {
+                                setPayslipEmailMsg({ type: "error", text: "Failed to trigger 5 PM payslip auto-dispatch." });
+                              } finally {
+                                setRunningAutoCatchup(false);
+                              }
+                            }}
+                            className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#FF5800] hover:bg-[#E04D00] text-white disabled:opacity-50 transition-colors"
+                          >
+                            {runningAutoCatchup ? "Sending..." : `Send ${autoDispatchStatus.targetMonthLabel} Now`}
+                          </button>
+                        )}
                     </div>
+                    {autoDispatchStatus && !autoDispatchStatus.cronSecretConfigured && (
+                      <p className="text-xs text-amber-700 mt-1">
+                        Note: <code className="bg-amber-50 px-1 rounded">CRON_SECRET</code> is not set in environment variables — Vercel Cron calls to <code className="bg-amber-50 px-1 rounded">/api/cron/payroll</code> require <code className="bg-amber-50 px-1 rounded">CRON_SECRET</code> in Vercel Project Settings (or catch-up runs when Admin opens Payslips).
+                      </p>
+                    )}
                     <p className="text-sm text-gray-500 mt-1">
                       Select a month to view or download employee payslips. Previous month&apos;s payslip &amp; report emails dispatch automatically on the 5th at 5:00 PM.
                     </p>

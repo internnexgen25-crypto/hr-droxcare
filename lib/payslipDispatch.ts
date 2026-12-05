@@ -136,7 +136,7 @@ export async function dispatchMonthlyPayslips(
   const monthLabel = formatPayslipMonthLabel(year, month);
   const monthKey = formatPayslipMonthKey(year, month);
 
-  const policiesList = await getCollection<Policies & { id?: string }>("policies");
+  const policiesList = await getCollection<Policies & { id?: string }>("policies", undefined, true);
   const policyDoc = policiesList[0] ?? null;
   const payrollConfig: Record<string, number> = {};
   if (policyDoc) {
@@ -149,15 +149,16 @@ export async function dispatchMonthlyPayslips(
 
   // Ensure every employee's payslip reflects latest attendance & policy rules before dispatching
   await ensurePayslipsForAllEmployees(monthLabel, payrollConfig);
-  const grouped = await getGroupedPayslips();
+  const grouped = await getGroupedPayslips({ skipEnsure: true });
   const targetGroup = grouped.find((g) => g.monthLabel === monthLabel);
   const monthPayslips = targetGroup?.records ?? [];
 
   if (monthPayslips.length === 0) {
-    const msg = `No payslips found for ${monthLabel}`;
+    const msg = `No payslips found for ${monthLabel} (upload monthly attendance or verify active staff first).`;
     await updateDoc("payslipDispatchRuns", sanitizeDocKey(monthKey), {
       monthLabel,
       monthKey,
+      inProgress: false,
       lastRunAt: new Date().toISOString(),
       triggerSource,
       totalPayslips: 0,
@@ -183,11 +184,11 @@ export async function dispatchMonthlyPayslips(
 
   const [users, monthlyAttendance, leaves, wfhRequests, emailLogs, logoBytes] =
     await Promise.all([
-      getCollection<User & { id: string }>("users"),
-      getCollection<MonthlyAttendanceData>("monthlyAttendance"),
-      getCollection<LeaveRequest & { id: string }>("leaves"),
-      getCollection<WfhRequest & { id: string }>("wfhRequests"),
-      getCollection<PayslipEmailLogDoc>("payslipEmailLogs"),
+      getCollection<User & { id: string }>("users", undefined, true),
+      getCollection<MonthlyAttendanceData>("monthlyAttendance", undefined, true),
+      getCollection<LeaveRequest & { id: string }>("leaveRequests", undefined, true),
+      getCollection<WfhRequest & { id: string }>("wfhRequests", undefined, true),
+      getCollection<PayslipEmailLogDoc>("payslipEmailLogs", undefined, true),
       loadDroxcareLogoBytes(),
     ]);
 
@@ -207,7 +208,7 @@ export async function dispatchMonthlyPayslips(
   const generatedPayslips: GeneratedPayslipSummary[] = [];
   const emailResults: PayslipEmailResultEntry[] = [];
 
-  for (const record of monthPayslips) {
+  const processEmployeeRecord = async (record: PayslipRecord) => {
     try {
       const matchedUser = matchUserForPayslip(record, users);
       const isExcludedAdmin = matchedUser?.role === "admin";
@@ -226,7 +227,7 @@ export async function dispatchMonthlyPayslips(
               : "Skipped admin account",
           });
         }
-        continue;
+        return;
       }
 
       const pdfInput = mapPayslipRecordToPdfInput(record);
@@ -240,7 +241,7 @@ export async function dispatchMonthlyPayslips(
         pdfSize: pdfBytes.length,
       });
 
-      if (!sendEmail) continue;
+      if (!sendEmail) return;
 
       const employeeEmail = matchedUser?.email?.trim() || "";
       if (!employeeEmail || !employeeEmail.includes("@")) {
@@ -251,7 +252,7 @@ export async function dispatchMonthlyPayslips(
           skipped: true,
           error: "Employee email not found",
         });
-        continue;
+        return;
       }
 
       const empKey = matchedUser?.id || record.employeeId || record.employeeName;
@@ -265,7 +266,7 @@ export async function dispatchMonthlyPayslips(
           skipped: true,
           error: `Already dispatched for ${monthLabel}`,
         });
-        continue;
+        return;
       }
 
       const targetName = matchedUser?.name || record.employeeName;
@@ -434,6 +435,13 @@ export async function dispatchMonthlyPayslips(
             : "PDF generation failed",
       });
     }
+  };
+
+  // Process in bounded concurrent batches so larger rosters complete well within serverless timeouts
+  const CONCURRENCY = 4;
+  for (let i = 0; i < monthPayslips.length; i += CONCURRENCY) {
+    const batch = monthPayslips.slice(i, i + CONCURRENCY);
+    await Promise.all(batch.map((record) => processEmployeeRecord(record)));
   }
 
   const generatedCount = generatedPayslips.filter(
@@ -456,6 +464,7 @@ export async function dispatchMonthlyPayslips(
     await updateDoc("payslipDispatchRuns", sanitizeDocKey(monthKey), {
       monthLabel,
       monthKey,
+      inProgress: false,
       lastRunAt: new Date().toISOString(),
       triggerSource,
       totalPayslips: monthPayslips.length,

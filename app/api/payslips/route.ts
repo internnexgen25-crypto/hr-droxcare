@@ -4,6 +4,8 @@ import { getGroupedPayslips, PayslipRecord } from "@/lib/payroll";
 import { requireAdmin, requireAuth } from "@/lib/authServer";
 import { fuzzySalaryNameMatch, normalizeSalaryName } from "@/lib/salaryBreakdown";
 
+export const dynamic = "force-dynamic";
+
 type PayslipGroup = {
   id: string;
   monthLabel: string;

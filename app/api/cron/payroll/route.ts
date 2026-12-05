@@ -1,7 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/authServer";
-import { runMonthlyPayslipAutoDispatch, getSchedulerConfig } from "@/lib/payrollScheduler";
-import { getNextAutoPayslipScheduleLabel } from "@/lib/payslipScheduleUtils";
+import {
+  runMonthlyPayslipAutoDispatch,
+  ensureDueMonthlyPayslipAutoDispatch,
+  getSchedulerConfig,
+  type PayslipDispatchRunRecord,
+} from "@/lib/payrollScheduler";
+import {
+  getNextAutoPayslipScheduleLabel,
+  getPreviousPayrollMonth,
+  isScheduledAutoPayslipWindowReached,
+} from "@/lib/payslipScheduleUtils";
+import { getDoc } from "@/lib/localdb";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -22,13 +32,67 @@ async function handleCron(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
-    let bodyParams: { year?: number; month?: number; force?: boolean } = {};
+    const isStatusOnly = searchParams.get("status") === "1";
+
+    const config = getSchedulerConfig();
+    const targetMonth = getPreviousPayrollMonth(new Date(), config.timezone);
+    const runDocId = targetMonth.monthKey.replace(/[^a-z0-9_-]+/gi, "_");
+    const smtpConfigured = Boolean(
+      process.env.SMTP_HOST?.trim() &&
+      process.env.SMTP_USER?.trim() &&
+      process.env.SMTP_PASS?.trim()
+    );
+
+    if (isStatusOnly) {
+      const lastRun = await getDoc<PayslipDispatchRunRecord>("payslipDispatchRuns", runDocId, true);
+      return NextResponse.json(
+        {
+          targetMonthLabel: targetMonth.monthLabel,
+          targetMonthKey: targetMonth.monthKey,
+          windowDue: isScheduledAutoPayslipWindowReached(new Date(), config.timezone),
+          smtpConfigured,
+          cronSecretConfigured: Boolean(cronSecret),
+          lastRun: lastRun ?? null,
+          schedule: {
+            cronExpression: config.cronExpression,
+            timezone: config.timezone,
+            nextScheduledRun: getNextAutoPayslipScheduleLabel(),
+          },
+        },
+        { status: 200, headers: { "Cache-Control": "no-store, max-age=0" } }
+      );
+    }
+
+    let bodyParams: { year?: number; month?: number; force?: boolean; catchup?: boolean } = {};
     if (req.method === "POST") {
       try {
         bodyParams = (await req.json()) ?? {};
       } catch {
         bodyParams = {};
       }
+    }
+
+    const isCatchup =
+      bodyParams.catchup === true || searchParams.get("catchup") === "1";
+
+    if (isCatchup) {
+      const catchup = await ensureDueMonthlyPayslipAutoDispatch();
+      const lastRun = await getDoc<PayslipDispatchRunRecord>("payslipDispatchRuns", runDocId, true);
+      return NextResponse.json(
+        {
+          success: true,
+          catchup: true,
+          ...catchup,
+          targetMonthLabel: targetMonth.monthLabel,
+          lastRun: lastRun ?? null,
+          schedule: {
+            cronExpression: config.cronExpression,
+            timezone: config.timezone,
+            nextScheduledRun: getNextAutoPayslipScheduleLabel(),
+          },
+        },
+        { status: 200 }
+      );
     }
 
     const rawYear = bodyParams.year ?? searchParams.get("year");
@@ -53,10 +117,11 @@ async function handleCron(req: NextRequest) {
       triggerSource: "cron",
     });
 
-    const config = getSchedulerConfig();
     return NextResponse.json(
       {
         ...result,
+        smtpConfigured,
+        cronSecretConfigured: Boolean(cronSecret),
         schedule: {
           cronExpression: config.cronExpression,
           timezone: config.timezone,

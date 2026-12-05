@@ -5,13 +5,13 @@
  */
 
 import cron from "node-cron";
-import { generateMonthlyPayroll } from "@/lib/payrollService";
 import { dispatchMonthlyPayslips, type DispatchPayslipsResult } from "@/lib/payslipDispatch";
 import {
   AUTO_PAYSLIP_CRON_EXPRESSION,
   AUTO_PAYSLIP_TIMEZONE,
   getNextAutoPayslipScheduleLabel,
   getPreviousPayrollMonth,
+  isScheduledAutoPayslipWindowReached,
 } from "@/lib/payslipScheduleUtils";
 import { runTomorrowHolidayReminderCheck } from "@/lib/holidayDispatch";
 import { syncScheduledResignations } from "@/lib/resignationService";
@@ -19,7 +19,7 @@ import {
   HOLIDAY_REMINDER_CRON_EXPRESSION,
   HOLIDAY_REMINDER_TIMEZONE,
 } from "@/lib/holidayScheduleUtils";
-import { getCollection } from "@/lib/localdb";
+import { getCollection, getDoc, updateDoc } from "@/lib/localdb";
 import type { Policies } from "@/lib/types";
 
 interface SchedulerConfig {
@@ -90,6 +90,21 @@ async function loadPolicySettings(): Promise<{
   return { bankHolidays, companyHolidays, payrollConfig };
 }
 
+export interface PayslipDispatchRunRecord {
+  id?: string;
+  monthLabel?: string;
+  monthKey?: string;
+  inProgress?: boolean;
+  startedAt?: string;
+  lastRunAt?: string;
+  triggerSource?: string;
+  totalPayslips?: number;
+  sentCount?: number;
+  skippedCount?: number;
+  failedCount?: number;
+  message?: string;
+}
+
 /**
  * Execute monthly payroll generation AND automatic payslip + report email dispatch.
  * Defaults to the previous calendar month when run on the 5th of every month.
@@ -111,26 +126,8 @@ export async function runMonthlyPayslipAutoDispatch(options?: {
     `[Payroll Scheduler] Running monthly payslip auto-dispatch for ${month}/${year} (${triggerSource}) at ${new Date().toISOString()}`
   );
 
-  const { bankHolidays, companyHolidays, payrollConfig } = await loadPolicySettings();
-
-  try {
-    const payrollResult = await generateMonthlyPayroll(
-      year,
-      month,
-      bankHolidays,
-      companyHolidays,
-      payrollConfig,
-      force
-    );
-    console.log("[Payroll Scheduler] Monthly payroll sync summary:", {
-      monthLabel: payrollResult.monthLabel,
-      generated: payrollResult.generatedCount,
-      skipped: payrollResult.skippedCount,
-      errors: payrollResult.errors.length,
-    });
-  } catch (error) {
-    console.warn("[Payroll Scheduler] generateMonthlyPayroll warning (continuing to payslip dispatch):", error);
-  }
+  // Sync policies snapshot (also consumed inside dispatchMonthlyPayslips)
+  await loadPolicySettings();
 
   const dispatchResult = await dispatchMonthlyPayslips({
     year,
@@ -150,6 +147,76 @@ export async function runMonthlyPayslipAutoDispatch(options?: {
   });
 
   return dispatchResult;
+}
+
+/**
+ * Idempotent catch-up runner for the 5th-day 5:00 PM IST schedule.
+ * If the 5:00 PM IST window has already passed for this month and the previous month's
+ * payslips haven't been successfully dispatched yet, dispatches them once without duplicating
+ * any employee already logged in `payslipEmailLogs`.
+ */
+export async function ensureDueMonthlyPayslipAutoDispatch(options?: {
+  referenceDate?: Date;
+}): Promise<{ triggered: boolean; reason: string; result?: DispatchPayslipsResult }> {
+  const cfg = getSchedulerConfig();
+  const refDate = options?.referenceDate ?? new Date();
+  if (!isScheduledAutoPayslipWindowReached(refDate, cfg.timezone)) {
+    return {
+      triggered: false,
+      reason: `Scheduled 5th-day 5:00 PM IST window not reached yet. Next run: ${getNextAutoPayslipScheduleLabel(refDate)}`,
+    };
+  }
+
+  const target = getPreviousPayrollMonth(refDate, cfg.timezone);
+  const runDocId = target.monthKey.replace(/[^a-z0-9_-]+/gi, "_");
+  const existingRun = await getDoc<PayslipDispatchRunRecord>("payslipDispatchRuns", runDocId, true);
+
+  if (existingRun?.inProgress && existingRun.startedAt) {
+    const ageMs = Date.now() - new Date(existingRun.startedAt).getTime();
+    if (!Number.isNaN(ageMs) && ageMs < 4 * 60_000) {
+      return {
+        triggered: false,
+        reason: `Auto-dispatch for ${target.monthLabel} is already in progress.`,
+      };
+    }
+  }
+
+  if (existingRun && (existingRun.sentCount ?? 0) > 0 && (existingRun.failedCount ?? 0) === 0) {
+    return {
+      triggered: false,
+      reason: `${target.monthLabel} payslips were already dispatched (${existingRun.sentCount} sent).`,
+    };
+  }
+
+  await updateDoc("payslipDispatchRuns", runDocId, {
+    monthLabel: target.monthLabel,
+    monthKey: target.monthKey,
+    inProgress: true,
+    startedAt: new Date().toISOString(),
+    triggerSource: "cron",
+  });
+
+  try {
+    const result = await runMonthlyPayslipAutoDispatch({
+      year: target.year,
+      month: target.month,
+      force: false,
+      triggerSource: "cron",
+    });
+    return {
+      triggered: true,
+      reason: result.message,
+      result,
+    };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : "Auto-dispatch catch-up failed.";
+    await updateDoc("payslipDispatchRuns", runDocId, {
+      inProgress: false,
+      lastRunAt: new Date().toISOString(),
+      message: errMsg,
+    });
+    return { triggered: false, reason: errMsg };
+  }
 }
 
 /**
@@ -234,6 +301,17 @@ export function startPayrollScheduler(): boolean {
     }
 
     console.log("[Payroll Scheduler] Scheduler started successfully");
+
+    // Catch up cleanly if server started/restarted after 5:00 PM IST on >= 5th of month
+    const catchupTimer = setTimeout(() => {
+      void ensureDueMonthlyPayslipAutoDispatch().catch((err) => {
+        console.warn("[Payroll Scheduler] Startup catch-up warning:", err);
+      });
+    }, 3000);
+    if (typeof catchupTimer.unref === "function") {
+      catchupTimer.unref();
+    }
+
     return true;
   } catch (error) {
     console.error("[Payroll Scheduler] Failed to start scheduler:", error);

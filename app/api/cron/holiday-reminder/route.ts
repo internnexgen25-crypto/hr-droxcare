@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/authServer";
 import { runTomorrowHolidayReminderCheck } from "@/lib/holidayDispatch";
 import { syncScheduledResignations } from "@/lib/resignationService";
+import { ensureDueMonthlyPayslipAutoDispatch } from "@/lib/payrollScheduler";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -47,7 +48,21 @@ async function handleHolidayReminder(req: NextRequest) {
       triggerSource: "cron",
     });
 
-    return NextResponse.json({ ...result, movedToExEmployees }, { status: 200 });
+    // Fallback catch-up: if the 5th-day 5 PM payslip cron was delayed or missed on Vercel, run it idempotently
+    let payslipCatchup: { triggered: boolean; reason: string } | null = null;
+    try {
+      const catchupRes = await ensureDueMonthlyPayslipAutoDispatch({
+        referenceDate: Number.isNaN(referenceDate.getTime()) ? new Date() : referenceDate,
+      });
+      payslipCatchup = { triggered: catchupRes.triggered, reason: catchupRes.reason };
+    } catch (catchupErr) {
+      payslipCatchup = {
+        triggered: false,
+        reason: catchupErr instanceof Error ? catchupErr.message : "Payslip catch-up failed",
+      };
+    }
+
+    return NextResponse.json({ ...result, movedToExEmployees, payslipCatchup }, { status: 200 });
   } catch (error) {
     console.error("Holiday reminder cron error:", error);
     return NextResponse.json(

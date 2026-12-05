@@ -453,7 +453,7 @@ export async function ensurePayslipsForAllEmployees(
   config?: Partial<PayrollConfig>
 ): Promise<void> {
   try {
-    const users = await getCollection<PayrollUser & { role?: string }>("users");
+    const users = await getCollection<PayrollUser & { role?: string }>("users", undefined, true);
     const employees = users.filter((u) => u.role !== "admin");
     if (employees.length === 0) return;
 
@@ -469,7 +469,7 @@ export async function ensurePayslipsForAllEmployees(
         daily?: Array<{ status: string }>;
         [key: string]: unknown;
       }>;
-    }>("monthlyAttendance");
+    }>("monthlyAttendance", undefined, true);
 
     const targetMonths = monthLabelFilter
       ? monthlyAttendance.filter((m) => m.monthLabel === monthLabelFilter)
@@ -477,11 +477,11 @@ export async function ensurePayslipsForAllEmployees(
 
     if (targetMonths.length === 0) return;
 
-    const existingPayslips = await getCollection<PayslipRecord>("payslips");
-    const overridesList = await getCollection<any>("payslipOverrides");
+    const existingPayslips = await getCollection<PayslipRecord>("payslips", undefined, true);
+    const overridesList = await getCollection<any>("payslipOverrides", undefined, true);
     const overrideRecordIds = new Set(overridesList.map((o: any) => String(o.recordId ?? "")));
 
-    for (const month of monthlyAttendance) {
+    for (const month of targetMonths) {
       const monthDate = new Date("01 " + month.monthLabel);
       const daysInMonth = !isNaN(monthDate.getTime())
         ? new Date(monthDate.getFullYear(), monthDate.getMonth() + 1, 0).getDate()
@@ -767,12 +767,17 @@ export async function recalculatePayslipsForEmployee(
   }
 }
 
-export async function getGroupedPayslips(): Promise<PayslipMonthGroup[]> {
-  await ensurePayslipsForAllEmployees();
+export async function getGroupedPayslips(options?: {
+  skipEnsure?: boolean;
+  monthLabelFilter?: string;
+}): Promise<PayslipMonthGroup[]> {
+  if (!options?.skipEnsure) {
+    await ensurePayslipsForAllEmployees(options?.monthLabelFilter);
+  }
   const [payslips, overrides, users] = await Promise.all([
-    getCollection<PayslipRecord>("payslips"),
-    getCollection<any>("payslipOverrides"),
-    getCollection<PayrollUser & { isExEmployee?: boolean; exEmployeeAt?: string }>("users"),
+    getCollection<PayslipRecord>("payslips", undefined, true),
+    getCollection<any>("payslipOverrides", undefined, true),
+    getCollection<PayrollUser & { isExEmployee?: boolean; exEmployeeAt?: string }>("users", undefined, true),
   ]);
 
   const groups = new Map<string, PayslipRecord[]>();

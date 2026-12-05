@@ -1240,6 +1240,37 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected full-sheet leave merge to recount daily totals and leave API routes to enforce fresh uncached reads and idempotency"
   );
   console.log("[PASS] leave approval daily sync, summary preservation & force-dynamic checks");
+
+  // 31. 5th-day 5 PM auto-payslip schedule window, leaveRequests dispatch & catch-up tests
+  const psSched = loadTsModule("lib/payslipScheduleUtils.ts");
+  // 2026-12-05T11:29:00Z = 16:59 IST (not yet 5 PM)
+  assert.strictEqual(
+    psSched.isScheduledAutoPayslipWindowReached(new Date("2026-12-05T11:29:00Z")),
+    false,
+    "Expected 16:59 IST on 5th to be before 5 PM window"
+  );
+  // 2026-12-05T11:30:00Z = 17:00 IST (exact 5 PM window)
+  assert.strictEqual(
+    psSched.isScheduledAutoPayslipWindowReached(new Date("2026-12-05T11:30:00Z")),
+    true,
+    "Expected 17:00 IST on 5th to trigger 5 PM window"
+  );
+  // 2026-12-06T04:00:00Z = 09:30 IST on 6th (catch-up window)
+  assert.strictEqual(
+    psSched.isScheduledAutoPayslipWindowReached(new Date("2026-12-06T04:00:00Z")),
+    true,
+    "Expected 6th day of month to be inside catch-up window"
+  );
+  const dispatchSrc = fs.readFileSync(path.join(process.cwd(), "lib", "payslipDispatch.ts"), "utf8");
+  const schedulerSrc = fs.readFileSync(path.join(process.cwd(), "lib", "payrollScheduler.ts"), "utf8");
+  assert(
+    dispatchSrc.includes('"leaveRequests"') &&
+      !dispatchSrc.includes('getCollection<LeaveRequest & { id: string }>("leaves")') &&
+      dispatchSrc.includes("skipEnsure: true") &&
+      schedulerSrc.includes("ensureDueMonthlyPayslipAutoDispatch"),
+    "Expected payslipDispatch to query leaveRequests (not leaves) and scheduler to expose idempotent catch-up"
+  );
+  console.log("[PASS] 5th-day 5 PM auto-payslip schedule window, leaveRequests dispatch & catch-up checks");
 })().catch((err) => {
   console.error(err);
   process.exit(1);
