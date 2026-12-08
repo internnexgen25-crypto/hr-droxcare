@@ -1302,6 +1302,190 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected WFH approval to preserve summary present count, mark daily wfh, and enforce fresh uncached reads + idempotency"
   );
   console.log("[PASS] WFH approval daily sync, summary preservation & force-dynamic checks");
+
+  // 33. Krunal sample salary sheet calculations, exact Excel colors, formulas & round-trip import/export tests
+  const ssMod = loadTsModule("lib/salarySheet.ts");
+  const ssXlsx = loadTsModule("lib/salarySheetExcel.ts");
+  const ExcelJS = require("exceljs");
+
+  assert.strictEqual(
+    ssMod.computeConfirmationDateYmd("2022-10-10"),
+    "2023-04-09",
+    "Expected EDATE(2022-10-10, 6) - 1 to match sample confirmation date 2023-04-09"
+  );
+  assert.strictEqual(
+    ssMod.numberToIndianRupeesWords(84800),
+    "Rupees Eighty Four Thousand Eight Hundred Only"
+  );
+
+  const sampleSheetDoc = {
+    monthLabel: "Oct 2026",
+    monthKey: "2026-10",
+    sheetName: "Nexgen Consumers OCT 26",
+    companyName: "NEXGEN CONSUMER ELECTRONIC SERVICES PVT. LTD.",
+    rows: [
+      {
+        id: "r1",
+        rowType: "employee",
+        srNo: 1,
+        empCode: "NEX01",
+        name: "Kunal Poojari",
+        department: "NEXGEN",
+        designation: "Project Manager",
+        doj: "2022-10-10",
+        confirmationDate: "",
+        gender: "Male",
+        status: "Active",
+        monthDays: 31,
+        lopDays: 0,
+        masterBasic: 38500,
+        masterHra: 30800,
+        masterOther: 7700,
+        telephoneExpenses: 300,
+        foodTaArrears: 7700,
+        pf: 0,
+        esic: 0,
+        pt: 200,
+        otherDeductions: 0,
+        employerEsic: 0,
+        bankAccount: "2251234043473210",
+        ifscCode: "AUBL0002340",
+        beneficiaryName: "Kunal Sadhu Poojari",
+        panNo: "BVUPP9399B",
+        uanNo: "",
+        hrRemark: "",
+        words: "",
+        closingAl: "",
+        closingCl: "",
+        closingSl: "",
+        dob: "1992-09-19",
+        salaryRevisionDate: "Oct-24",
+        highlight: "none",
+      },
+      {
+        id: "r2",
+        rowType: "employee",
+        srNo: 2,
+        empCode: "NEX15",
+        name: "Nilesh Ramanlal Mistry",
+        department: "NEXGEN",
+        designation: "Project Associate",
+        doj: "2026-06-01",
+        confirmationDate: "",
+        gender: "Male",
+        status: "Active",
+        monthDays: 31,
+        lopDays: 1,
+        masterBasic: 27600,
+        masterHra: 22080,
+        masterOther: 5520,
+        telephoneExpenses: 0,
+        foodTaArrears: 0,
+        pf: 0,
+        esic: 0,
+        pt: 200,
+        otherDeductions: 0,
+        employerEsic: 0,
+        bankAccount: "0183104000264761",
+        ifscCode: "IBKL0000183",
+        beneficiaryName: "Nilesh Ramanlal Mistry",
+        panNo: "",
+        uanNo: "",
+        hrRemark: "",
+        words: "",
+        closingAl: "",
+        closingCl: "",
+        closingSl: "",
+        dob: "",
+        salaryRevisionDate: "",
+        highlight: "red",
+      },
+      {
+        id: "e1",
+        rowType: "expense",
+        srNo: null,
+        empCode: "",
+        name: "Kamlesh Dwarkadas Muni",
+        department: "Rent",
+        designation: "Month Of OCT 26",
+        doj: "",
+        confirmationDate: "",
+        gender: "",
+        status: "",
+        monthDays: 0,
+        lopDays: 0,
+        masterBasic: 0,
+        masterHra: 0,
+        masterOther: 0,
+        telephoneExpenses: 0,
+        foodTaArrears: 0,
+        pf: 0,
+        esic: 0,
+        pt: 0,
+        otherDeductions: 0,
+        employerEsic: 0,
+        manualNetTotal: 55519,
+        bankAccount: "00471000026380",
+        ifscCode: "HDFC0000047",
+        beneficiaryName: "",
+        panNo: "",
+        uanNo: "",
+        hrRemark: "Rent Month Of Oct26",
+        words: "",
+        closingAl: "",
+        closingCl: "",
+        closingSl: "",
+        dob: "",
+        salaryRevisionDate: "",
+        highlight: "yellow",
+      },
+    ],
+  };
+
+  const kRowMetrics = ssMod.computeSalarySheetRowMetrics(sampleSheetDoc.rows[0]);
+  const nRowMetrics = ssMod.computeSalarySheetRowMetrics(sampleSheetDoc.rows[1]);
+  const ssTotals = ssMod.computeSalarySheetTotals(sampleSheetDoc.rows);
+  assert(
+    kRowMetrics.totalGrossSalary === 77000 &&
+      kRowMetrics.gross === 85000 &&
+      kRowMetrics.netTotal === 84800 &&
+      nRowMetrics.empWorkDays === 30 &&
+      nRowMetrics.netTotal > 0 &&
+      ssTotals.expenseNetTotal === 55519 &&
+      ssTotals.netTotal === Math.round((84800 + nRowMetrics.netTotal + 55519) * 100) / 100,
+    "Expected exact sample earnings, LOP proration, and grand net total"
+  );
+
+  const xlsxBuf = await ssXlsx.buildSalarySheetWorkbookBuffer(sampleSheetDoc);
+  const wbCheck = new ExcelJS.Workbook();
+  await wbCheck.xlsx.load(Buffer.from(xlsxBuf));
+  const wsCheck = wbCheck.getWorksheet("Nexgen Consumers OCT 26");
+  assert(
+    wsCheck &&
+      wsCheck.getCell("A1").fill.fgColor.argb === "FF44546A" &&
+      wsCheck.getCell("Q1").fill.fgColor.argb === "FF002060" &&
+      wsCheck.getCell("AB1").fill.fgColor.argb === "FFFFD966" &&
+      wsCheck.getCell("Q2").fill.fgColor.argb === "FFD0CECE" &&
+      wsCheck.getCell("C3").fill.fgColor.argb === "FFFF0000" &&
+      wsCheck.getCell("C4").fill.fgColor.argb === "FFFFFF00" &&
+      wsCheck.getCell("AB5").fill.fgColor.argb === "FFBFBFBF" &&
+      wsCheck.getCell("G2").formula === "=(EDATE(F2,6)-1)" &&
+      wsCheck.getCell("AB5").formula === "=SUM(AB2:AB4)" &&
+      wsCheck.getCell("AF2").value === "2251234043473210",
+    "Expected exported .xlsx to preserve exact sample colors, formulas, and string bank accounts"
+  );
+
+  const parsedRoundTrip = await ssXlsx.parseSalarySheetWorkbookBuffer(xlsxBuf);
+  assert(
+    parsedRoundTrip.sheetName === "Nexgen Consumers OCT 26" &&
+      parsedRoundTrip.rows.length === 3 &&
+      parsedRoundTrip.rows[0].empCode === "NEX01" &&
+      parsedRoundTrip.rows[1].highlight === "red" &&
+      parsedRoundTrip.rows[2].rowType === "expense" &&
+      parsedRoundTrip.rows[2].manualNetTotal === 55519,
+    "Expected parseSalarySheetWorkbookBuffer to round-trip employees, red highlight, and expense rows cleanly"
+  );
+  console.log("[PASS] Krunal sample salary sheet calculations, exact Excel colors, formulas & round-trip tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

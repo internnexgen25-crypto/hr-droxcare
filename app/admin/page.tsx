@@ -18,6 +18,7 @@ import { ChangePasswordCard } from "@/app/components/ChangePasswordCard";
 import { AdminSignatureCard } from "@/app/components/AdminSignatureCard";
 import { EmployeeDocumentsAndLettersPanel } from "@/app/components/EmployeeDocumentsAndLettersPanel";
 import { OfferLettersManagementPanel } from "@/app/components/OfferLettersManagementPanel";
+import { SalarySheetPanel } from "@/app/components/SalarySheetPanel";
 import BiometricSyncPanel from "@/app/components/BiometricSyncPanel";
 import {
   DOCUMENT_TYPE_LABELS,
@@ -48,7 +49,7 @@ import {
   type AdjustmentMode,
 } from "@/lib/salaryAdjustment";
 
-type Tab = "dashboard" | "employees" | "ex-employees" | "payslip" | "attendance" | "leaves" | "wfh" | "resignations" | "policies" | "logs" | "history" | "add-employee" | "offers" | "profile";
+type Tab = "dashboard" | "employees" | "ex-employees" | "payslip" | "attendance" | "leaves" | "wfh" | "resignations" | "policies" | "logs" | "history" | "add-employee" | "offers" | "salary-sheet" | "profile";
 type EditableDayStatus = "present" | "absent" | "leave" | "wfh" | "halfday";
 type LeaveType = "SL" | "PL" | "CL";
 
@@ -2531,6 +2532,11 @@ export default function AdminPage() {
             label: "Offer Letters",
             icon: "M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z",
           },
+          {
+            id: "salary-sheet" as Tab,
+            label: "Salary Sheet",
+            icon: "M3 10h18M3 14h18m-9-4v8m-7 0h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z",
+          },
         ]
       : []),
     { id: "profile", label: "Profile Settings", icon: "M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" },
@@ -4564,6 +4570,15 @@ export default function AdminPage() {
                       }}
                       className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
                     />
+                    {isKrunalOfferAdmin(currentUser) && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("salary-sheet")}
+                        className="px-3.5 py-1.5 bg-[#002060] hover:bg-blue-950 text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors"
+                      >
+                        Excel Salary Sheet Builder →
+                      </button>
+                    )}
                     {activeGroup && payslipRecords.length > 0 && (
                       <div className="flex items-center gap-2">
                         <button
@@ -8649,6 +8664,11 @@ export default function AdminPage() {
         {/* ── Separate Offer Letters Feature Tab (Krunal Only) ───────────────────────── */}
         {activeTab === "offers" && isKrunalOfferAdmin(currentUser) && (
           <OfferLettersManagementPanel onChanged={fetchEmployees} />
+        )}
+
+        {/* ── Separate Monthly Salary Sheet Feature Tab (Krunal Only) ────────────────── */}
+        {activeTab === "salary-sheet" && isKrunalOfferAdmin(currentUser) && (
+          <SalarySheetPanel />
         )}
 
         {/* ── Admin Profile Settings Tab ──────────────────────────────────── */}
