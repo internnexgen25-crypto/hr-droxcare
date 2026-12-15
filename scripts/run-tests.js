@@ -1486,6 +1486,81 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected parseSalarySheetWorkbookBuffer to round-trip employees, red highlight, and expense rows cleanly"
   );
   console.log("[PASS] Krunal sample salary sheet calculations, exact Excel colors, formulas & round-trip tests");
+
+  // 34. Offer letter Firestore undefined-property guard & full-time offer generation checks
+  const sanitized = ldb.stripUndefinedDeep({
+    employeeName: "Test Candidate",
+    employmentType: "employee",
+    stipend: undefined,
+    pendingTotalLeaves: undefined,
+    basicSalary: 25000,
+    nested: { a: 0, b: undefined, c: false },
+  });
+  const offerSvcCheckSrc = fs.readFileSync(path.join(process.cwd(), "lib", "offerLetterService.ts"), "utf8");
+  const firebaseSrc = fs.readFileSync(path.join(process.cwd(), "lib", "firebase.ts"), "utf8");
+  assert(
+    !("stipend" in sanitized) &&
+      !("pendingTotalLeaves" in sanitized) &&
+      !("b" in sanitized.nested) &&
+      sanitized.nested.a === 0 &&
+      sanitized.nested.c === false &&
+      firebaseSrc.includes("ignoreUndefinedProperties: true") &&
+      !offerSvcCheckSrc.includes("stipend: employmentType === \"intern\" ? grossSalary : undefined"),
+    "Expected stripUndefinedDeep and offerLetterService/firebase config to guard against Firestore undefined rejections"
+  );
+  console.log("[PASS] offer letter Firestore undefined-property sanitization & guard tests");
+
+  // 35. Exact Droxcare letterhead banner + watermark PNG & PDF generation tests
+  const headerPngPath = path.join(process.cwd(), "public", "droxcare-letterhead-header.png");
+  const watermarkPngPath = path.join(process.cwd(), "public", "droxcare-watermark.png");
+  assert(fs.existsSync(headerPngPath) && fs.existsSync(watermarkPngPath), "Expected Droxcare letterhead PNG assets in public/");
+  const headerBuf = fs.readFileSync(headerPngPath);
+  const watermarkBuf = fs.readFileSync(watermarkPngPath);
+  assert(
+    headerBuf.readUInt32BE(16) === 1024 &&
+      headerBuf.readUInt32BE(20) === 182 &&
+      headerBuf[25] === 6 &&
+      watermarkBuf.readUInt32BE(16) === 627 &&
+      watermarkBuf.readUInt32BE(20) === 551 &&
+      watermarkBuf[25] === 6,
+    "Expected transparent RGBA PNG assets with exact uploaded dimensions (1024x182 and 627x551)"
+  );
+
+  const hrLettersPdfMod = loadTsModule("lib/hrLettersPdf.ts");
+  const hrLettersSrc = fs.readFileSync(path.join(process.cwd(), "lib", "hrLettersPdf.ts"), "utf8");
+  const offerPdfBytes = await hrLettersPdfMod.createOfferLetterPdfBytes({
+    id: "offer-test-001",
+    tempEmployeeId: "TMP-2026-009",
+    refNumber: "NCES/HRD/2026/009",
+    createdAt: "2026-12-15T10:00:00.000Z",
+    employeeName: "Aarav Sharma",
+    employeeEmail: "aarav@example.com",
+    candidateAddress: "Malad West, Mumbai",
+    designation: "Senior Service Engineer",
+    department: "Operations",
+    officeLocation: "Mumbai",
+    dateOfJoining: "2027-01-01",
+    employmentType: "employee",
+    grossSalary: 45000,
+    annualCtc: 540000,
+    basicSalary: 22500,
+    hra: 18000,
+    otherAllowances: 4500,
+    probationMonths: 6,
+    workingDaysValidity: 5,
+    status: "pending",
+    verificationCode: "VER-TEST-001",
+    sealHash: "abcdef1234567890abcdef1234567890",
+  });
+  const pdfSig = Buffer.from(offerPdfBytes).subarray(0, 5).toString("ascii");
+  assert(
+    pdfSig === "%PDF-" &&
+      offerPdfBytes.length > 20000 &&
+      hrLettersSrc.includes('readPublicAssetBytes("droxcare-letterhead-header.png")') &&
+      hrLettersSrc.includes('readPublicAssetBytes("droxcare-watermark.png")'),
+    "Expected Offer Letter PDF generation to embed official Droxcare letterhead PNGs cleanly"
+  );
+  console.log("[PASS] exact Droxcare letterhead banner, watermark & Offer Letter PDF tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

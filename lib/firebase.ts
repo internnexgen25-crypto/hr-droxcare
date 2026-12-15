@@ -184,6 +184,7 @@ export function getDb(): Firestore {
     firestore = new Firestore({
       projectId,
       auth: tokenSource.createGoogleAuthAdapter(),
+      ignoreUndefinedProperties: true,
     } as Record<string, unknown>);
     return firestore;
   }
@@ -203,5 +204,10 @@ export function getDb(): Firestore {
         });
 
   firestore = getFirestore(app);
+  try {
+    firestore.settings({ ignoreUndefinedProperties: true });
+  } catch {
+    // Ignore if settings were already locked for an existing Firestore singleton
+  }
   return firestore;
 }

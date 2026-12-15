@@ -338,7 +338,29 @@ export default function OnboardingPortal() {
                 </div>
 
                 {docPage === "page1" ? (
-                  <div className="bg-white p-8 sm:p-12 font-serif text-[14px] leading-relaxed text-[#111111] space-y-4">
+                  <div className="relative overflow-hidden bg-white p-8 sm:p-12 pb-12 font-serif text-[14px] leading-relaxed text-[#111111] space-y-4">
+                    {/* Official Droxcare Letterhead Banner */}
+                    <div className="border-b border-slate-200 pb-3 mb-2">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src="/droxcare-letterhead-header.png"
+                        alt="Droxcare Official Letterhead"
+                        className="w-full h-auto object-contain"
+                      />
+                    </div>
+                    {/* Center Watermark */}
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-75"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src="/droxcare-watermark.png"
+                        alt=""
+                        className="w-56 sm:w-64 h-auto object-contain select-none"
+                      />
+                    </div>
+                    <div className="relative z-10 space-y-4">
                     <div className="space-y-0.5 text-[13.5px]">
                       <div>
                         <strong>Ref. No.:</strong> {offer.refNumber || offer.verificationCode}
@@ -488,9 +510,33 @@ export default function OnboardingPortal() {
                       <span>Verify Seal: {offer.verificationCode}</span>
                       <span className="font-bold text-[#121214]">{NEXGEN_ENTITY_NAME}</span>
                     </div>
+                    </div>
+                    <div className="absolute inset-x-0 bottom-0 h-3 bg-[#F36F21]" />
                   </div>
                 ) : (
-                  <div className="bg-white p-8 sm:p-12 font-serif text-[14px] leading-relaxed text-[#111111] space-y-5">
+                  <div className="relative overflow-hidden bg-white p-8 sm:p-12 pb-12 font-serif text-[14px] leading-relaxed text-[#111111] space-y-5">
+                    {/* Official Droxcare Letterhead Banner */}
+                    <div className="border-b border-slate-200 pb-3 mb-2">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src="/droxcare-letterhead-header.png"
+                        alt="Droxcare Official Letterhead"
+                        className="w-full h-auto object-contain"
+                      />
+                    </div>
+                    {/* Center Watermark */}
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-75"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src="/droxcare-watermark.png"
+                        alt=""
+                        className="w-56 sm:w-64 h-auto object-contain select-none"
+                      />
+                    </div>
+                    <div className="relative z-10 space-y-5">
                     <div className="border-b border-[#111111] pb-2">
                       <div className="font-bold text-base">
                         COMPANY RULES, EMPLOYMENT POLICIES &amp; CODE OF CONDUCT
@@ -534,6 +580,8 @@ export default function OnboardingPortal() {
                       <span>Page 2 &bull; Company Rules</span>
                       <span className="font-bold text-[#121214]">{NEXGEN_ENTITY_NAME}</span>
                     </div>
+                    </div>
+                    <div className="absolute inset-x-0 bottom-0 h-3 bg-[#F36F21]" />
                   </div>
                 )}
               </div>

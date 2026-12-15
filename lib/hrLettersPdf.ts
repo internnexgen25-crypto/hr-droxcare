@@ -129,132 +129,152 @@ async function drawOfficialDroxcareLetterhead(
   logoBytes?: Uint8Array | null,
   footerEntityName?: string
 ) {
-  // 1. Center Watermark behind letter content
+  // 1. Center Watermark behind letter content (preserve uploaded 627x551 ratio)
   const wmBytes = readPublicAssetBytes("droxcare-watermark.png");
   if (wmBytes) {
     try {
       const wmImg = await doc.embedPng(wmBytes);
-      const wmSize = 215;
+      const wmDims = wmImg.scaleToFit(245, 220);
       page.drawImage(wmImg, {
-        x: (PAGE_W - wmSize) / 2,
-        y: (PAGE_H - wmSize) / 2 + 12,
-        width: wmSize,
-        height: wmSize,
-        opacity: 0.35,
+        x: (PAGE_W - wmDims.width) / 2,
+        y: (PAGE_H - wmDims.height) / 2 + 12,
+        width: wmDims.width,
+        height: wmDims.height,
+        opacity: 0.78,
       });
     } catch {
       // Non-fatal
     }
   }
 
-  // 2. Top-Left Address & Contact Info (matching uploaded letterhead)
-  const topY = PAGE_H - 44;
-  const iconX = MARGIN;
-  const textX = MARGIN + 15;
-
-  // Pin marker + 2-line address
-  page.drawCircle({ x: iconX + 4, y: topY - 2, size: 3.2, borderColor: COLOR_ORANGE, borderWidth: 1.2 });
-  page.drawCircle({ x: iconX + 4, y: topY - 2, size: 1.1, color: COLOR_ORANGE });
-  page.drawText("603, 9 Business Bay, Behind Evershine Mall,", {
-    x: textX,
-    y: topY - 4,
-    size: 8.5,
-    font: fonts.regular,
-    color: COLOR_INK,
-  });
-  page.drawText("Mindspace, Malad West 400064, Mumbai, MH", {
-    x: textX,
-    y: topY - 16,
-    size: 8.5,
-    font: fonts.regular,
-    color: COLOR_INK,
-  });
-
-  // Envelope icon + email
-  const envY = topY - 29;
-  page.drawRectangle({
-    x: iconX + 0.5,
-    y: envY - 1,
-    width: 7.5,
-    height: 5.5,
-    borderColor: COLOR_ORANGE,
-    borderWidth: 0.9,
-  });
-  page.drawLine({
-    start: { x: iconX + 0.5, y: envY + 4.5 },
-    end: { x: iconX + 4.25, y: envY + 1.5 },
-    thickness: 0.8,
-    color: COLOR_ORANGE,
-  });
-  page.drawLine({
-    start: { x: iconX + 8, y: envY + 4.5 },
-    end: { x: iconX + 4.25, y: envY + 1.5 },
-    thickness: 0.8,
-    color: COLOR_ORANGE,
-  });
-  page.drawText("info@droxcare.com", {
-    x: textX,
-    y: envY,
-    size: 8.5,
-    font: fonts.regular,
-    color: COLOR_INK,
-  });
-
-  // Globe icon + website
-  const webY = topY - 42;
-  page.drawCircle({
-    x: iconX + 4.2,
-    y: webY + 2.5,
-    size: 3.6,
-    borderColor: COLOR_ORANGE,
-    borderWidth: 0.9,
-  });
-  page.drawLine({
-    start: { x: iconX + 0.7, y: webY + 2.5 },
-    end: { x: iconX + 7.7, y: webY + 2.5 },
-    thickness: 0.7,
-    color: COLOR_ORANGE,
-  });
-  page.drawText("www.droxcare.com", {
-    x: textX,
-    y: webY,
-    size: 8.5,
-    font: fonts.regular,
-    color: COLOR_INK,
-  });
-
-  // 3. Top-Right Droxcare Mark + Bold Wordmark (matching uploaded letterhead)
-  const wordmark = "Droxcare";
-  const wordW = fonts.bold.widthOfTextAtSize(wordmark, 16);
-  const blockCenterX = PAGE_W - MARGIN - wordW / 2;
-
-  const resolvedLogo = logoBytes ?? readPublicAssetBytes("droxcare-logo.png");
-  if (resolvedLogo) {
+  // 2. Top Official Droxcare Letterhead Banner (exact uploaded artwork) with vector fallback
+  let renderedHeaderBanner = false;
+  const headerBannerBytes = readPublicAssetBytes("droxcare-letterhead-header.png");
+  if (headerBannerBytes) {
     try {
-      const logoImg = await doc.embedPng(resolvedLogo);
-      const logoSize = 36;
-      page.drawImage(logoImg, {
-        x: blockCenterX - logoSize / 2,
-        y: PAGE_H - 72,
-        width: logoSize,
-        height: logoSize,
+      const bannerImg = await doc.embedPng(headerBannerBytes);
+      const bannerDims = bannerImg.scaleToFit(PAGE_W - 44, 96);
+      page.drawImage(bannerImg, {
+        x: (PAGE_W - bannerDims.width) / 2,
+        y: PAGE_H - 8 - bannerDims.height,
+        width: bannerDims.width,
+        height: bannerDims.height,
       });
+      renderedHeaderBanner = true;
     } catch {
-      // Non-fatal
+      // Fallback to vector letterhead below
     }
   }
-  page.drawText(wordmark, {
-    x: PAGE_W - MARGIN - wordW,
-    y: PAGE_H - 90,
-    size: 16,
-    font: fonts.bold,
-    color: COLOR_INK,
-  });
+
+  if (!renderedHeaderBanner) {
+    const topY = PAGE_H - 44;
+    const iconX = MARGIN;
+    const textX = MARGIN + 15;
+
+    // Pin marker + 2-line address
+    page.drawCircle({ x: iconX + 4, y: topY - 2, size: 3.2, borderColor: COLOR_ORANGE, borderWidth: 1.2 });
+    page.drawCircle({ x: iconX + 4, y: topY - 2, size: 1.1, color: COLOR_ORANGE });
+    page.drawText("603, 9 Business Bay, Behind Evershine Mall,", {
+      x: textX,
+      y: topY - 4,
+      size: 8.5,
+      font: fonts.regular,
+      color: COLOR_INK,
+    });
+    page.drawText("Mindspace, Malad West 400064, Mumbai, MH", {
+      x: textX,
+      y: topY - 16,
+      size: 8.5,
+      font: fonts.regular,
+      color: COLOR_INK,
+    });
+
+    // Envelope icon + email
+    const envY = topY - 29;
+    page.drawRectangle({
+      x: iconX + 0.5,
+      y: envY - 1,
+      width: 7.5,
+      height: 5.5,
+      borderColor: COLOR_ORANGE,
+      borderWidth: 0.9,
+    });
+    page.drawLine({
+      start: { x: iconX + 0.5, y: envY + 4.5 },
+      end: { x: iconX + 4.25, y: envY + 1.5 },
+      thickness: 0.8,
+      color: COLOR_ORANGE,
+    });
+    page.drawLine({
+      start: { x: iconX + 8, y: envY + 4.5 },
+      end: { x: iconX + 4.25, y: envY + 1.5 },
+      thickness: 0.8,
+      color: COLOR_ORANGE,
+    });
+    page.drawText("info@droxcare.com", {
+      x: textX,
+      y: envY,
+      size: 8.5,
+      font: fonts.regular,
+      color: COLOR_INK,
+    });
+
+    // Globe icon + website
+    const webY = topY - 42;
+    page.drawCircle({
+      x: iconX + 4.2,
+      y: webY + 2.5,
+      size: 3.6,
+      borderColor: COLOR_ORANGE,
+      borderWidth: 0.9,
+    });
+    page.drawLine({
+      start: { x: iconX + 0.7, y: webY + 2.5 },
+      end: { x: iconX + 7.7, y: webY + 2.5 },
+      thickness: 0.7,
+      color: COLOR_ORANGE,
+    });
+    page.drawText("www.droxcare.com", {
+      x: textX,
+      y: webY,
+      size: 8.5,
+      font: fonts.regular,
+      color: COLOR_INK,
+    });
+
+    // 3. Top-Right Droxcare Mark + Bold Wordmark
+    const wordmark = "Droxcare";
+    const wordW = fonts.bold.widthOfTextAtSize(wordmark, 16);
+    const blockCenterX = PAGE_W - MARGIN - wordW / 2;
+
+    const resolvedLogo = logoBytes ?? readPublicAssetBytes("droxcare-logo.png");
+    if (resolvedLogo) {
+      try {
+        const logoImg = await doc.embedPng(resolvedLogo);
+        const logoSize = 36;
+        page.drawImage(logoImg, {
+          x: blockCenterX - logoSize / 2,
+          y: PAGE_H - 72,
+          width: logoSize,
+          height: logoSize,
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+    page.drawText(wordmark, {
+      x: PAGE_W - MARGIN - wordW,
+      y: PAGE_H - 90,
+      size: 16,
+      font: fonts.bold,
+      color: COLOR_INK,
+    });
+  }
 
   // Subtle horizontal divider separating letterhead header from letter content
   page.drawLine({
-    start: { x: MARGIN, y: PAGE_H - 104 },
-    end: { x: PAGE_W - MARGIN, y: PAGE_H - 104 },
+    start: { x: MARGIN, y: PAGE_H - 110 },
+    end: { x: PAGE_W - MARGIN, y: PAGE_H - 110 },
     thickness: 0.8,
     color: COLOR_BORDER,
   });

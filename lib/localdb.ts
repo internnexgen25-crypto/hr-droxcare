@@ -79,6 +79,27 @@ function clonePlain<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+/** Recursively remove keys with `undefined` values so Firestore never rejects documents. */
+export function stripUndefinedDeep<T>(value: T): T {
+  if (value === undefined || value === null) return value;
+  if (value instanceof Date) return value;
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
 /** Return true if a Firestore error is a quota/rate-limit or transient backend failure */
 export function isFirestoreQuotaError(err: unknown): boolean {
   const e = err as { code?: number | string; details?: string; message?: string };
@@ -319,9 +340,10 @@ export async function addDoc(collectionName: string, data: Record<string, any>):
   const state = getCacheState();
   const entry = getOrCreateCollectionEntry(state, collectionName);
   const now = Date.now();
+  const sanitizedData = stripUndefinedDeep(data);
   let newId: string;
   try {
-    const ref = await getDb().collection(collectionName).add(data);
+    const ref = await getDb().collection(collectionName).add(sanitizedData);
     newId = ref.id;
   } catch (err) {
     if (!process.env.VERCEL && isFirestoreQuotaError(err)) {
@@ -332,7 +354,7 @@ export async function addDoc(collectionName: string, data: Record<string, any>):
       throw err;
     }
   }
-  entry.docs.set(newId, clonePlain(data as RawDoc));
+  entry.docs.set(newId, clonePlain(sanitizedData as RawDoc));
   entry.docFetchedAt.set(newId, now);
   entry.fullFetchedAt = entry.fullFetchedAt || now;
   writeDiskSnapshot(state);
@@ -348,8 +370,9 @@ export async function updateDoc(
   const state = getCacheState();
   const entry = getOrCreateCollectionEntry(state, collectionName);
   const now = Date.now();
+  const sanitizedUpdates = stripUndefinedDeep(updates);
   try {
-    await getDb().collection(collectionName).doc(id).set(updates, { merge: true });
+    await getDb().collection(collectionName).doc(id).set(sanitizedUpdates, { merge: true });
   } catch (err) {
     if (!process.env.VERCEL && isFirestoreQuotaError(err)) {
       state.quotaBackoffUntil = now + QUOTA_BACKOFF_MS;
@@ -359,7 +382,7 @@ export async function updateDoc(
     }
   }
   const existing = entry.docs.get(id) ?? {};
-  entry.docs.set(id, { ...existing, ...clonePlain(updates as RawDoc) });
+  entry.docs.set(id, { ...existing, ...clonePlain(sanitizedUpdates as RawDoc) });
   entry.docFetchedAt.set(id, now);
   entry.fullFetchedAt = entry.fullFetchedAt || now;
   writeDiskSnapshot(state);

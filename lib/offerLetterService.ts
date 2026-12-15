@@ -263,7 +263,7 @@ export async function createAndSendOfferLetterForUser(params: {
     department: user.department || "General",
     dateOfJoining: user.dateOfJoining || user.doj || nowIso.slice(0, 10),
     employmentType,
-    stipend: employmentType === "intern" ? grossSalary : undefined,
+    ...(employmentType === "intern" ? { stipend: grossSalary } : {}),
     basicSalary,
     hra,
     otherAllowances,
@@ -275,8 +275,7 @@ export async function createAndSendOfferLetterForUser(params: {
     ...(!isExistingUser
       ? {
           pendingRole: user.role === "admin" ? "admin" : "employee",
-          pendingTotalLeaves:
-            typeof user.totalLeaves === "number" ? user.totalLeaves : undefined,
+          ...(typeof user.totalLeaves === "number" ? { pendingTotalLeaves: user.totalLeaves } : {}),
           pendingBankAccount: user.bankAccount || "",
           pendingIfscCode: user.ifscCode || "",
         }
@@ -412,7 +411,9 @@ export async function materializeApprovedEmployeeFromOffer(params: {
       }).catch(() => {});
     } else {
       const monthlyAtt = await getCollection<{ records?: Array<{ employeeCode?: string }> }>(
-        "monthlyAttendance"
+        "monthlyAttendance",
+        undefined,
+        true
       ).catch(() => []);
       const existingCodes = collectAllEmployeeCodes({
         users: allUsers,

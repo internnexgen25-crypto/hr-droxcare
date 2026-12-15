@@ -359,7 +359,7 @@ export async function POST(req: NextRequest) {
           email: normalizedEmail,
           employeeCode: String(body.employeeCode ?? "AUTO").trim() || "AUTO",
           employmentType,
-          stipend: employmentType === "intern" ? totalSalary : undefined,
+          ...(employmentType === "intern" ? { stipend: totalSalary } : {}),
           basicSalary: basicNum,
           hra: hraNum,
           otherAllowances: otherNum,
@@ -420,7 +420,12 @@ export async function POST(req: NextRequest) {
     );
   } catch (error) {
     console.error("POST /api/offers error:", error);
-    return NextResponse.json({ error: "Failed to process offer letter." }, { status: 500 });
+    const errObj = error as { message?: string; details?: string } | null;
+    const detail =
+      error instanceof Error
+        ? error.message
+        : errObj?.message || errObj?.details || "Failed to process offer letter.";
+    return NextResponse.json({ error: detail }, { status: 500 });
   }
 }
 

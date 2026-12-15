@@ -204,6 +204,11 @@ export function OfferLettersManagementPanel({
       setForm(INITIAL_OFFER_FORM());
       await loadOffers();
       await onChanged?.();
+    } catch (err) {
+      setBanner({
+        type: "error",
+        text: err instanceof Error ? err.message : "Network error while generating Offer Letter.",
+      });
     } finally {
       setCreating(false);
     }
@@ -668,27 +673,34 @@ export function OfferLettersManagementPanel({
           </div>
         </div>
 
-        <div className="flex justify-end gap-3">
-          {editingOfferId && (
-            <button
-              type="button"
-              onClick={cancelEdit}
-              className="px-5 py-3 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 text-sm font-bold"
-            >
-              Cancel
-            </button>
+        <div className="flex flex-col items-end gap-2">
+          {banner?.type === "error" && (
+            <div className="w-full rounded-xl px-4 py-2.5 text-xs font-semibold bg-rose-50 border border-rose-200 text-rose-700">
+              {banner.text}
+            </div>
           )}
-          <button
-            type="submit"
-            disabled={creating}
-            className="px-6 py-3 rounded-xl bg-[#FF5800] hover:bg-[#E04D00] disabled:opacity-60 text-white text-sm font-bold shadow-lg shadow-[#FF5800]/20 cursor-pointer"
-          >
-            {creating
-              ? "Saving..."
-              : editingOfferId
-              ? "Save Edited Offer Letter"
-              : "Generate Offer Letter (Temp Stage · No Email)"}
-          </button>
+          <div className="flex justify-end gap-3">
+            {editingOfferId && (
+              <button
+                type="button"
+                onClick={cancelEdit}
+                className="px-5 py-3 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 text-sm font-bold"
+              >
+                Cancel
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={creating}
+              className="px-6 py-3 rounded-xl bg-[#FF5800] hover:bg-[#E04D00] disabled:opacity-60 text-white text-sm font-bold shadow-lg shadow-[#FF5800]/20 cursor-pointer"
+            >
+              {creating
+                ? "Saving..."
+                : editingOfferId
+                ? "Save Edited Offer Letter"
+                : "Generate Offer Letter (Temp Stage · No Email)"}
+            </button>
+          </div>
         </div>
       </form>
 
