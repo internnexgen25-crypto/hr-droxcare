@@ -549,3 +549,96 @@ export async function materializeApprovedEmployeeFromOffer(params: {
     },
   };
 }
+
+/**
+ * Generates and emails the official 2-page Offer Letter PDF for an existing Offer Letter record
+ * when Krunal clicks the "Send Email" button.
+ */
+export async function sendExistingOfferLetterEmail(params: {
+  offerId: string;
+  adminUser: { id: string; name?: string; email?: string };
+}): Promise<{
+  offer: OfferLetterRecord;
+  emailSent: boolean;
+  sentTo?: string;
+  emailError?: string;
+}> {
+  const { offerId, adminUser } = params;
+  const offer = await getDoc<OfferLetterRecord>("offerLetters", offerId, true);
+  if (!offer || !offer.id) {
+    throw new Error("Offer letter not found.");
+  }
+  if (offer.status === "revoked") {
+    throw new Error("Cannot email a revoked offer letter.");
+  }
+  if (isOfferExpired(offer)) {
+    throw new Error("This offer letter has expired after 5 working days.");
+  }
+  if (!offer.employeeEmail || !offer.employeeEmail.includes("@")) {
+    throw new Error("Candidate email address is missing or invalid.");
+  }
+
+  const pdfBytes = await createOfferLetterPdfBytes(offer);
+  const { signUrl, onboardingUrl, verifyUrl } = buildOfferUrls(
+    offer.signToken,
+    offer.verificationCode,
+    offer.temporaryEmployeeId
+  );
+
+  const emailRes = await sendOfferLetterEmail({
+    employeeName: offer.employeeName,
+    employeeEmail: offer.employeeEmail,
+    temporaryEmployeeId: offer.temporaryEmployeeId,
+    refNumber: offer.refNumber,
+    officeLocation: offer.officeLocation || DEFAULT_OFFICE_LOCATION,
+    expiresAt: offer.expiresAt,
+    designation: offer.designation,
+    department: offer.department,
+    dateOfJoining: offer.dateOfJoining,
+    employmentType: offer.employmentType === "intern" ? "intern" : "employee",
+    grossSalary: Number(offer.grossSalary) || 0,
+    annualCtc: Number(offer.annualCtc) || 0,
+    verificationCode: offer.verificationCode,
+    signUrl,
+    signupUrl: onboardingUrl,
+    verifyUrl,
+    adminName: offer.adminSignatoryName || adminUser.name || KRUNAL_SIGNATORY_NAME,
+    adminEmail: adminUser.email,
+    pdfBytes,
+  });
+
+  const nowIso = new Date().toISOString();
+  const updates: Partial<OfferLetterRecord> = {
+    emailSent: emailRes.success || Boolean(offer.emailSent),
+    ...(emailRes.success ? { emailSentAt: nowIso, emailError: "" } : { emailError: emailRes.error || "Email dispatch failed." }),
+    updatedAt: nowIso,
+  };
+
+  await updateDoc("offerLetters", offer.id, updates as Record<string, unknown>);
+
+  if (emailRes.success) {
+    await recordAuditLog({
+      editorId: adminUser.id || "admin",
+      editorName: adminUser.name || KRUNAL_SIGNATORY_NAME,
+      employeeCode: offer.temporaryEmployeeId || offer.employeeCode || "—",
+      employeeName: offer.employeeName,
+      date: nowIso.slice(0, 10),
+      field: "Offer Letter Email Sent",
+      fromState: offer.refNumber || offer.verificationCode,
+      toState: `Emailed to ${emailRes.sentTo || offer.employeeEmail}`,
+      changeType: "summary",
+    }).catch(() => {});
+  }
+
+  const { pendingPasswordEnc: _enc, ...safeOffer } = {
+    ...offer,
+    ...updates,
+  };
+
+  return {
+    offer: safeOffer,
+    emailSent: emailRes.success,
+    sentTo: emailRes.sentTo,
+    emailError: emailRes.error,
+  };
+}

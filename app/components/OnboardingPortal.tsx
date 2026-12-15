@@ -338,7 +338,10 @@ export default function OnboardingPortal() {
                 </div>
 
                 {docPage === "page1" ? (
-                  <div className="relative overflow-hidden bg-white p-8 sm:p-12 pb-12 font-serif text-[14px] leading-relaxed text-[#111111] space-y-4">
+                  <div
+                    style={{ fontFamily: '"Aptos", "Segoe UI", system-ui, sans-serif' }}
+                    className="relative overflow-hidden bg-white p-8 sm:p-12 pb-14 text-[14px] leading-7 text-[#111111] space-y-5"
+                  >
                     {/* Official Droxcare Letterhead Banner */}
                     <div className="border-b border-slate-200 pb-3 mb-2">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -360,8 +363,8 @@ export default function OnboardingPortal() {
                         className="w-56 sm:w-64 h-auto object-contain select-none"
                       />
                     </div>
-                    <div className="relative z-10 space-y-4">
-                    <div className="space-y-0.5 text-[13.5px]">
+                    <div className="relative z-10 space-y-5">
+                    <div className="space-y-1 text-[13.5px]">
                       <div>
                         <strong>Ref. No.:</strong> {offer.refNumber || offer.verificationCode}
                       </div>
@@ -395,7 +398,7 @@ export default function OnboardingPortal() {
 
                     <p>Your employment will be subject to the following terms:</p>
 
-                    <ol className="list-decimal pl-8 space-y-1.5 text-[13px]">
+                    <ol className="list-decimal pl-8 space-y-2.5 text-[13.5px]">
                       <li>
                         <strong>Designation &amp; Department:</strong>{" "}
                         {offer.designation || "Associate"}
@@ -514,7 +517,10 @@ export default function OnboardingPortal() {
                     <div className="absolute inset-x-0 bottom-0 h-3 bg-[#F36F21]" />
                   </div>
                 ) : (
-                  <div className="relative overflow-hidden bg-white p-8 sm:p-12 pb-12 font-serif text-[14px] leading-relaxed text-[#111111] space-y-5">
+                  <div
+                    style={{ fontFamily: '"Aptos", "Segoe UI", system-ui, sans-serif' }}
+                    className="relative overflow-hidden bg-white p-8 sm:p-12 pb-14 text-[14px] leading-7 text-[#111111] space-y-6"
+                  >
                     {/* Official Droxcare Letterhead Banner */}
                     <div className="border-b border-slate-200 pb-3 mb-2">
                       {/* eslint-disable-next-line @next/next/no-img-element */}

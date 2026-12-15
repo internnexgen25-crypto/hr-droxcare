@@ -281,6 +281,7 @@ export interface OfferLetterRecord {
   employeeSignatureDataUrl?: string;
   employeeSignedAt?: string;
   emailSent?: boolean;
+  emailSentAt?: string;
   emailError?: string;
   pendingPasswordEnc?: string;
   credentialsEmailSent?: boolean;
@@ -320,6 +321,7 @@ export interface WarningLetterRecord {
   acknowledgedByEmployee?: boolean;
   acknowledgedAt?: string;
   emailSent?: boolean;
+  emailSentAt?: string;
   emailError?: string;
 }
 

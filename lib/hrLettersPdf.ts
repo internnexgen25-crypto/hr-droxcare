@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import fontkit from "@pdf-lib/fontkit";
 import { PDFDocument, PDFImage, PDFPage, StandardFonts, rgb } from "pdf-lib";
 import { formatDigitalTimestampIst } from "@/lib/digitalSignature";
 import {
@@ -53,6 +54,31 @@ function readPublicAssetBytes(filename: string): Uint8Array | null {
     // Non-fatal
   }
   return null;
+}
+
+async function embedOfferAptosFonts(doc: PDFDocument) {
+  const regularBytes = readPublicAssetBytes("fonts/Aptos.ttf");
+  const boldBytes = readPublicAssetBytes("fonts/Aptos-Bold.ttf");
+  const italicBytes = readPublicAssetBytes("fonts/Aptos-Italic.ttf");
+
+  if (regularBytes && boldBytes && italicBytes) {
+    try {
+      doc.registerFontkit(fontkit as unknown as Parameters<PDFDocument["registerFontkit"]>[0]);
+      const regular = await doc.embedFont(regularBytes, { subset: true });
+      const bold = await doc.embedFont(boldBytes, { subset: true });
+      const italic = await doc.embedFont(italicBytes, { subset: true });
+      return { regular, bold, italic, family: "Aptos" as const };
+    } catch {
+      // Fallback below if TTF embedding fails
+    }
+  }
+
+  return {
+    regular: await doc.embedFont(StandardFonts.Helvetica),
+    bold: await doc.embedFont(StandardFonts.HelveticaBold),
+    italic: await doc.embedFont(StandardFonts.HelveticaOblique),
+    family: "HelveticaFallback" as const,
+  };
 }
 
 async function embedSignatureImage(doc: PDFDocument, dataUrl?: string): Promise<PDFImage | null> {
@@ -581,8 +607,8 @@ function drawRichRuns(
 }
 
 /**
- * Generates a classic, formal 2-page A4 Offer Letter PDF on the Droxcare Letterhead:
- * - Page 1: Clean serif corporate Offer Letter matching company stationery (NEXGEN entity shown in footer & sign-off)
+ * Generates a formal 2-page A4 Offer Letter PDF in Aptos font on the Droxcare Letterhead:
+ * - Page 1: Spacious Offer Letter matching company stationery (NEXGEN entity shown in footer & sign-off)
  * - Page 2: Company Rules, Policies & Code of Conduct
  */
 export async function createOfferLetterPdfBytes(
@@ -592,20 +618,13 @@ export async function createOfferLetterPdfBytes(
   const doc = await PDFDocument.create();
   const page1 = doc.addPage([PAGE_W, PAGE_H]);
 
-  // Letterhead chrome fonts
-  const hdrRegular = await doc.embedFont(StandardFonts.Helvetica);
-  const hdrBold = await doc.embedFont(StandardFonts.HelveticaBold);
-  const hdrItalic = await doc.embedFont(StandardFonts.TimesRomanBoldItalic);
-
-  // Classic executive corporate letter serif fonts (matches company sample)
-  const regular = await doc.embedFont(StandardFonts.TimesRoman);
-  const bold = await doc.embedFont(StandardFonts.TimesRomanBold);
-  const italic = await doc.embedFont(StandardFonts.TimesRomanItalic);
+  // Official Microsoft Aptos font family (regular, bold, italic)
+  const { regular, bold, italic } = await embedOfferAptosFonts(doc);
 
   await drawOfficialDroxcareLetterhead(
     doc,
     page1,
-    { regular: hdrRegular, bold: hdrBold, italic: hdrItalic },
+    { regular, bold, italic },
     offer.verificationCode,
     offer.sealHash,
     logoBytes,
@@ -629,41 +648,43 @@ export async function createOfferLetterPdfBytes(
     ? Math.round(Number(offer.stipend ?? offer.grossSalary) || 0) * 12
     : Math.round(Number(offer.annualCtc) || 0);
   const monthlyStipend = Math.round(Number(offer.stipend ?? offer.grossSalary) || 0);
+  const hasCustom = Boolean(offer.customClauses && offer.customClauses.trim());
+  const needsCompact = Boolean(candidateAddr && hasCustom);
 
   const lx = MARGIN + 6;
   const textW = CONTENT_W - 12;
-  let y = PAGE_H - 124;
+  let y = PAGE_H - 128;
 
   // Clean Ref. No. & Date (matches classic letter — no Temporary Employee ID printed on offer letter)
-  const drawLabelValue = (label: string, val: string, gap = 15) => {
+  const drawLabelValue = (label: string, val: string, gap = 18) => {
     const lSafe = pdfSafe(label);
     const vSafe = pdfSafe(val);
-    page1.drawText(lSafe, { x: lx, y, size: 10.8, font: bold, color: COLOR_INK });
-    const lw = bold.widthOfTextAtSize(lSafe, 10.8);
+    page1.drawText(lSafe, { x: lx, y, size: 10.6, font: bold, color: COLOR_INK });
+    const lw = bold.widthOfTextAtSize(lSafe, 10.6);
     page1.drawText(` ${vSafe}`, {
       x: lx + lw,
       y,
-      size: 10.8,
+      size: 10.6,
       font: regular,
       color: COLOR_INK,
     });
     y -= gap;
   };
 
-  drawLabelValue("Ref. No.:", refNo, 15);
-  drawLabelValue("Date:", issueDateDisplay, candidateAddr ? 18 : 24);
+  drawLabelValue("Ref. No.:", refNo, needsCompact ? 15 : 18);
+  drawLabelValue("Date:", issueDateDisplay, candidateAddr ? (needsCompact ? 18 : 22) : 28);
 
   if (candidateAddr) {
-    page1.drawText("To,", { x: lx, y, size: 10.5, font: bold, color: COLOR_INK });
-    y -= 13;
+    page1.drawText("To,", { x: lx, y, size: 10.4, font: bold, color: COLOR_INK });
+    y -= 14;
     page1.drawText(pdfSafe(offer.employeeName), {
       x: lx,
       y,
-      size: 10.5,
+      size: 10.4,
       font: bold,
       color: COLOR_INK,
     });
-    y -= 13;
+    y -= 14;
     y = drawWrappedText(
       page1,
       candidateAddr,
@@ -673,9 +694,9 @@ export async function createOfferLetterPdfBytes(
       { measure: (s) => regular.widthOfTextAtSize(s, 10), ref: regular },
       10,
       COLOR_INK,
-      13
+      14
     );
-    y -= 8;
+    y -= needsCompact ? 6 : 10;
   }
 
   page1.drawText(pdfSafe(`Dear ${offer.employeeName},`), {
@@ -685,7 +706,7 @@ export async function createOfferLetterPdfBytes(
     font: regular,
     color: COLOR_INK,
   });
-  y -= 20;
+  y -= needsCompact ? 20 : 25;
 
   y = drawRichRuns(
     page1,
@@ -702,20 +723,20 @@ export async function createOfferLetterPdfBytes(
     lx,
     y,
     textW,
-    10.8,
+    10.6,
     COLOR_INK,
-    15
+    needsCompact ? 14.5 : 16
   );
 
-  y -= 10;
+  y -= needsCompact ? 10 : 14;
   page1.drawText("Your employment will be subject to the following terms:", {
     x: lx,
     y,
-    size: 10.8,
+    size: 10.6,
     font: regular,
     color: COLOR_INK,
   });
-  y -= 18;
+  y -= needsCompact ? 18 : 23;
 
   // Comprehensive Corporate Terms & Offer Matter (Page 1)
   const monthlyGrossAmt = Math.round(Number(offer.grossSalary) || 0);
@@ -769,19 +790,20 @@ export async function createOfferLetterPdfBytes(
     },
   ];
 
-  if (offer.customClauses && offer.customClauses.trim()) {
+  if (hasCustom) {
     listItems.push({
       num: "8.",
       label: "Additional Terms:",
-      value: offer.customClauses.trim(),
+      value: offer.customClauses!.trim(),
     });
   }
 
   const numX = lx + 16;
   const itemTextX = lx + 34;
   const itemMaxW = textW - 36;
-  const bodySize = offer.customClauses?.trim() ? 9.8 : 10.1;
-  const bodyLead = offer.customClauses?.trim() ? 13 : 13.5;
+  const bodySize = needsCompact ? 9.4 : hasCustom || candidateAddr ? 9.8 : 10.1;
+  const bodyLead = needsCompact ? 13.4 : hasCustom || candidateAddr ? 14.4 : 15.2;
+  const clauseGap = needsCompact ? 3.5 : hasCustom || candidateAddr ? 4.5 : 6;
 
   for (const item of listItems) {
     page1.drawText(item.num, { x: numX, y, size: bodySize, font: bold, color: COLOR_INK });
@@ -798,10 +820,10 @@ export async function createOfferLetterPdfBytes(
       COLOR_INK,
       bodyLead
     );
-    y -= 1.5;
+    y -= clauseGap;
   }
 
-  y -= 8;
+  y -= needsCompact ? 7 : 11;
   y = drawWrappedText(
     page1,
     "Kindly review the Company Rules & Policies on Page 2 and submit your digital acceptance within the validity window as confirmation of your agreement to these terms.",
@@ -813,7 +835,7 @@ export async function createOfferLetterPdfBytes(
     COLOR_INK,
     bodyLead
   );
-  y -= 4;
+  y -= needsCompact ? 4 : 7;
   y = drawWrappedText(
     page1,
     "We are delighted to welcome you to our organization and look forward to a mutually rewarding and successful professional journey with us.",
@@ -826,17 +848,17 @@ export async function createOfferLetterPdfBytes(
     bodyLead
   );
 
-  // Authorized Signatory Block — directly follows the closing paragraph (zero forced vertical gap)
-  y -= 16;
+  // Authorized Signatory Block — directly follows the closing paragraph with comfortable breathing room
+  y -= needsCompact ? 16 : 21;
   page1.drawText(pdfSafe(`For ${NEXGEN_ENTITY_NAME}`), {
     x: lx,
     y,
-    size: 10.6,
+    size: 10.4,
     font: bold,
     color: COLOR_INK,
   });
 
-  const stampCenterY = y - 30;
+  const stampCenterY = y - 32;
   const realKrunalSigBytes = readPublicAssetBytes("krunal-signature.png");
   const realStampBytes = readPublicAssetBytes("nexgen-stamp.png");
 
@@ -871,7 +893,7 @@ export async function createOfferLetterPdfBytes(
         x: lx,
         y: stampCenterY - 4,
         size: 13,
-        font: hdrItalic,
+        font: italic,
         color: COLOR_INK,
       });
     }
@@ -894,32 +916,32 @@ export async function createOfferLetterPdfBytes(
     }
   }
   if (!stampDrawn) {
-    drawCompanyRubberStamp(page1, { regular: hdrRegular, bold: hdrBold }, lx + 72, stampCenterY);
+    drawCompanyRubberStamp(page1, { regular, bold }, lx + 72, stampCenterY);
   }
 
-  y -= 62;
+  y -= 66;
   page1.drawText(pdfSafe(offer.adminSignatoryName || KRUNAL_SIGNATORY_NAME), {
     x: lx,
     y,
-    size: 10.6,
+    size: 10.4,
     font: bold,
     color: COLOR_INK,
   });
-  y -= 12.5;
+  y -= 14;
   page1.drawText(pdfSafe(offer.adminSignatoryTitle || KRUNAL_SIGNATORY_TITLE), {
     x: lx,
     y,
-    size: 10.2,
+    size: 10,
     font: italic,
     color: COLOR_INK,
   });
 
-  // Candidate Acceptance Block placed beside/below Signatory safely above footer
-  y -= 20;
+  // Candidate Acceptance Block placed safely above footer
+  y -= needsCompact ? 18 : 24;
   page1.drawText("Candidate Acceptance", {
     x: lx,
     y,
-    size: 10.5,
+    size: 10.4,
     font: bold,
     color: COLOR_INK,
   });
@@ -939,7 +961,7 @@ export async function createOfferLetterPdfBytes(
     page1.drawText("Signature: __________________________", {
       x: lx,
       y,
-      size: 10.2,
+      size: 10,
       font: regular,
       color: COLOR_INK,
     });
@@ -947,25 +969,25 @@ export async function createOfferLetterPdfBytes(
       pdfSafe(`(${offer.employeeSignatureName || offer.employeeName})`),
       { x: lx + 215, y, size: 9.2, font: italic, color: COLOR_SLATE }
     );
-    y -= 14;
+    y -= 16;
     page1.drawText(
       pdfSafe(`Date: ${formatDigitalTimestampIst(offer.employeeSignedAt)}`),
-      { x: lx, y, size: 10.2, font: regular, color: COLOR_INK }
+      { x: lx, y, size: 10, font: regular, color: COLOR_INK }
     );
   } else {
-    y -= 18;
+    y -= 19;
     page1.drawText("Signature: ___________________________", {
       x: lx,
       y,
-      size: 10.2,
+      size: 10,
       font: regular,
       color: COLOR_INK,
     });
-    y -= 14;
+    y -= 16;
     page1.drawText("Date: _______________________________", {
       x: lx,
       y,
-      size: 10.2,
+      size: 10,
       font: regular,
       color: COLOR_INK,
     });
@@ -973,82 +995,82 @@ export async function createOfferLetterPdfBytes(
 
   // =====================================================================
   // PAGE 2: COMPANY RULES, POLICIES & CODE OF CONDUCT
-  // (Classic serif matching Page 1; bottom designation right after last policy paragraph)
+  // (Aptos font matching Page 1; generous vertical spacing)
   // =====================================================================
   const page2 = doc.addPage([PAGE_W, PAGE_H]);
   await drawOfficialDroxcareLetterhead(
     doc,
     page2,
-    { regular: hdrRegular, bold: hdrBold, italic: hdrItalic },
+    { regular, bold, italic },
     offer.verificationCode,
     offer.sealHash,
     logoBytes,
     NEXGEN_ENTITY_NAME
   );
 
-  let y2 = PAGE_H - 126;
+  let y2 = PAGE_H - 130;
   const rulesTitle = "COMPANY RULES, EMPLOYMENT POLICIES & CODE OF CONDUCT";
   page2.drawText(rulesTitle, {
     x: lx,
     y: y2,
-    size: 11.5,
+    size: 11.4,
     font: bold,
     color: COLOR_INK,
   });
   page2.drawLine({
     start: { x: lx, y: y2 - 4 },
-    end: { x: lx + bold.widthOfTextAtSize(rulesTitle, 11.5), y: y2 - 4 },
+    end: { x: lx + bold.widthOfTextAtSize(rulesTitle, 11.4), y: y2 - 4 },
     thickness: 0.8,
     color: COLOR_INK,
   });
 
-  y2 -= 18;
+  y2 -= 20;
   page2.drawText(
     pdfSafe(`Ref. No.: ${refNo}   |   Date: ${issueDateDisplay}`),
     { x: lx, y: y2, size: 9.5, font: regular, color: COLOR_SLATE }
   );
 
-  y2 -= 24;
+  y2 -= 26;
   for (const rule of COMPANY_RULES_SECTIONS) {
     page2.drawText(pdfSafe(`${rule.number}.  ${rule.title}`), {
       x: lx,
       y: y2,
-      size: 10.5,
+      size: 10.4,
       font: bold,
       color: COLOR_INK,
     });
-    y2 -= 15;
+    y2 -= 16;
     y2 = drawWrappedText(
       page2,
       rule.body,
       lx + 16,
       y2,
       textW - 18,
-      { measure: (s) => regular.widthOfTextAtSize(s, 10), ref: regular },
-      10,
+      { measure: (s) => regular.widthOfTextAtSize(s, 9.8), ref: regular },
+      9.8,
       COLOR_INK,
-      14
+      14.6
     );
-    y2 -= 12;
+    y2 -= 14;
   }
 
   // Placed directly after the last policy paragraph ends (keeping Designation & Acceptance right below)
-  y2 -= 10;
+  y2 -= 12;
   page2.drawLine({
     start: { x: lx, y: y2 + 6 },
     end: { x: PAGE_W - MARGIN - 6, y: y2 + 6 },
     thickness: 0.6,
     color: COLOR_BORDER,
   });
-  y2 -= 8;
+  y2 -= 10;
   page2.drawText("Candidate Declaration & Policy Acceptance", {
     x: lx,
     y: y2,
-    size: 10.5,
+    size: 10.4,
     font: bold,
     color: COLOR_INK,
   });
-  y2 -= 15;
+  y2 -= 16;
   y2 = drawWrappedText(
     page2,
     isSigned
@@ -1060,19 +1082,19 @@ export async function createOfferLetterPdfBytes(
     { measure: (s) => italic.widthOfTextAtSize(s, 9.8), ref: italic },
     9.8,
     COLOR_INK,
-    13
+    14
   );
-  y2 -= 14;
+  y2 -= 16;
   page2.drawText(
     pdfSafe(`Issued By: ${offer.adminSignatoryName || KRUNAL_SIGNATORY_NAME} (${offer.adminSignatoryTitle || KRUNAL_SIGNATORY_TITLE})`),
     { x: lx, y: y2, size: 9.8, font: bold, color: COLOR_INK }
   );
-  y2 -= 14;
+  y2 -= 15;
   page2.drawText(
     pdfSafe(`Offered Role / Designation: ${designation}${offer.department ? ` (${offer.department})` : ""}`),
     { x: lx, y: y2, size: 9.8, font: regular, color: COLOR_INK }
   );
-  y2 -= 18;
+  y2 -= 20;
   if (!isSigned) {
     page2.drawText("Candidate Signature: _______________________          Date: ______________________", {
       x: lx,

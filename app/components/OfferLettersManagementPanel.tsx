@@ -274,6 +274,43 @@ export function OfferLettersManagementPanel({
     }
   }
 
+  async function handleSendEmail(offerId: string, candidateEmail?: string) {
+    setBusyId(`email-${offerId}`);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/offers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "send_email", offerId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setBanner({
+          type: "error",
+          text: data.error || "Failed to send Offer Letter email.",
+        });
+        return;
+      }
+      if (data.offer && createdOffer?.id === offerId) {
+        setCreatedOffer(data.offer);
+      }
+      setBanner({
+        type: "success",
+        text:
+          data.message ||
+          `Offer Letter emailed to ${data.sentTo || candidateEmail || "candidate"}.`,
+      });
+      await loadOffers();
+    } catch (err) {
+      setBanner({
+        type: "error",
+        text: err instanceof Error ? err.message : "Network error while sending Offer Letter email.",
+      });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function handleDelete(offerId: string, label: string) {
     if (!confirm(`Delete temporary offer letter (${label})?`)) return;
     setBusyId(`del-${offerId}`);
@@ -394,8 +431,16 @@ export function OfferLettersManagementPanel({
                 Ref. No.: {createdOffer.refNumber}
               </span>
             </div>
-            <span className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1 rounded-full">
-              Temp Stage Only (Share Temp ID with candidate — no email sent)
+            <span
+              className={`text-xs font-semibold border px-3 py-1 rounded-full ${
+                createdOffer.emailSent
+                  ? "text-emerald-800 bg-white border-emerald-300"
+                  : "text-amber-800 bg-amber-50 border-amber-200"
+              }`}
+            >
+              {createdOffer.emailSent
+                ? `✓ Emailed to ${createdOffer.employeeEmail}`
+                : "Temp Stage Only (Click Send Email or share Temp ID)"}
             </span>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -415,6 +460,18 @@ export function OfferLettersManagementPanel({
                 >
                   Download PDF
                 </a>
+                <button
+                  type="button"
+                  disabled={busyId === `email-${createdOffer.id}`}
+                  onClick={() => handleSendEmail(createdOffer.id!, createdOffer.employeeEmail)}
+                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold shadow-sm cursor-pointer"
+                >
+                  {busyId === `email-${createdOffer.id}`
+                    ? "Sending Email..."
+                    : createdOffer.emailSent
+                    ? "Resend Email"
+                    : "Send Email"}
+                </button>
               </>
             )}
             {createdOffer.temporaryEmployeeId && (
@@ -893,6 +950,24 @@ export function OfferLettersManagementPanel({
                         >
                           Download
                         </a>
+                        {o.status !== "revoked" && (
+                          <button
+                            type="button"
+                            disabled={busyId === `email-${o.id}`}
+                            onClick={() => handleSendEmail(o.id!, o.employeeEmail)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-60 cursor-pointer ${
+                              o.emailSent
+                                ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200"
+                                : "bg-blue-600 hover:bg-blue-700 text-white"
+                            }`}
+                          >
+                            {busyId === `email-${o.id}`
+                              ? "Sending..."
+                              : o.emailSent
+                              ? "Resend Email"
+                              : "Send Email"}
+                          </button>
+                        )}
                       </>
                     )}
                     {!fullyApproved && (

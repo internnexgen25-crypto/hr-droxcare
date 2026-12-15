@@ -5,6 +5,7 @@ import {
   createAndSendOfferLetterForUser,
   materializeApprovedEmployeeFromOffer,
   purgeExpiredOffers,
+  sendExistingOfferLetterEmail,
 } from "@/lib/offerLetterService";
 import { computeDocumentSealHash } from "@/lib/digitalSignature";
 import { generateInitialPortalPassword } from "@/lib/onboardingSecret";
@@ -82,6 +83,7 @@ export async function POST(req: NextRequest) {
         | "create_temp_offer"
         | "update_offer"
         | "final_approve_employee"
+        | "send_email"
         | "issue"
         | "admin_approve";
       userId?: string;
@@ -282,6 +284,34 @@ export async function POST(req: NextRequest) {
           offer: result.updatedOffer,
           activatedCredentials: result.activatedCredentials,
           message: `Approved! ${result.updatedOffer.employeeName} added to Employee Portal (Code: ${result.activatedCredentials.employeeCode}).`,
+        },
+        { status: 200 }
+      );
+    }
+
+    // Krunal clicks "Send Email" on an already-created Offer Letter
+    if (body.action === "send_email" && body.offerId) {
+      const emailResult = await sendExistingOfferLetterEmail({
+        offerId: body.offerId,
+        adminUser: auth.user,
+      });
+      if (!emailResult.emailSent) {
+        return NextResponse.json(
+          {
+            error:
+              emailResult.emailError ||
+              "Failed to send Offer Letter email. Check SMTP configuration.",
+            offer: emailResult.offer,
+          },
+          { status: 500 }
+        );
+      }
+      return NextResponse.json(
+        {
+          success: true,
+          offer: emailResult.offer,
+          sentTo: emailResult.sentTo || emailResult.offer.employeeEmail,
+          message: `Offer Letter PDF emailed to ${emailResult.sentTo || emailResult.offer.employeeEmail}.`,
         },
         { status: 200 }
       );

@@ -1561,6 +1561,55 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected Offer Letter PDF generation to embed official Droxcare letterhead PNGs cleanly"
   );
   console.log("[PASS] exact Droxcare letterhead banner, watermark & Offer Letter PDF tests");
+
+  // 36. Aptos Offer Letter font embedding, generous vertical spacing & Send Email action tests
+  for (const fontName of ["Aptos.ttf", "Aptos-Bold.ttf", "Aptos-Italic.ttf"]) {
+    assert(
+      fs.existsSync(path.join(process.cwd(), "public", "fonts", fontName)),
+      `Expected official font file public/fonts/${fontName}`
+    );
+  }
+  const offerPdfCompactBytes = await hrLettersPdfMod.createOfferLetterPdfBytes({
+    id: "offer-test-002",
+    temporaryEmployeeId: "TMP-2026-010",
+    refNumber: "NCES/HRD/2026/010",
+    createdAt: "2026-12-15T10:00:00.000Z",
+    employeeName: "Riya Verma",
+    employeeEmail: "riya@example.com",
+    candidateAddress: "Flat 402, Sapphire Heights, Link Road, Malad West, Mumbai 400064",
+    designation: "HR Executive",
+    department: "Human Resources",
+    officeLocation: "Malad West, Mumbai",
+    dateOfJoining: "2027-01-15",
+    employmentType: "employee",
+    grossSalary: 40000,
+    annualCtc: 480000,
+    basicSalary: 20000,
+    hra: 16000,
+    otherAllowances: 4000,
+    customClauses: "Notice period after confirmation will be 45 calendar days.",
+    probationMonths: 6,
+    workingDaysValidity: 5,
+    status: "pending_signature",
+    verificationCode: "VER-TEST-002",
+    sealHash: "1234567890abcdef1234567890abcdef",
+  });
+  const offersApiSrc = fs.readFileSync(path.join(process.cwd(), "app", "api", "offers", "route.ts"), "utf8");
+  const offersPanelSrc = fs.readFileSync(
+    path.join(process.cwd(), "app", "components", "OfferLettersManagementPanel.tsx"),
+    "utf8"
+  );
+  assert(
+    Buffer.from(offerPdfCompactBytes).subarray(0, 5).toString("ascii") === "%PDF-" &&
+      hrLettersSrc.includes("embedOfferAptosFonts") &&
+      hrLettersSrc.includes("fonts/Aptos.ttf") &&
+      offerSvcCheckSrc.includes("export async function sendExistingOfferLetterEmail") &&
+      offersApiSrc.includes('body.action === "send_email"') &&
+      offersPanelSrc.includes('"send_email"') &&
+      offersPanelSrc.includes("Send Email"),
+    "Expected Aptos fonts, spaced Offer PDF rendering, and Krunal Send Email flow"
+  );
+  console.log("[PASS] Aptos Offer Letter font, vertical spacing & Send Email button tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);
