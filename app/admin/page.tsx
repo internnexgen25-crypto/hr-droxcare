@@ -8,6 +8,7 @@ import { isPredefinedBankHoliday } from "@/lib/bankHolidays";
 import HolidayCalendar from "@/app/components/HolidayCalendar";
 import PartyPopperOverlay from "@/app/components/PartyPopperOverlay";
 import AttendanceDonutChart from "@/app/components/AttendanceDonutChart";
+import AttendanceStatusBar from "@/app/components/AttendanceStatusBar";
 import MiniScheduleCalendar from "@/app/components/MiniScheduleCalendar";
 import EmployeeCalendarModal from "@/app/components/EmployeeCalendarModal";
 import DroxcareLogo from "@/app/components/DroxcareLogo";
@@ -38,6 +39,7 @@ import { calculateEmployeeLeaveStats } from "@/lib/leaveCalculation";
 import { createEmployeeReportPdfBytes } from "@/lib/employeeReportPdf";
 import { createMonthlyAttendanceReportPdfBytes, fetchPublicAssetBytes } from "@/lib/attendanceReportPdf";
 import { computeCountsFromDaily, mergeNormalizedAttendanceRecords, normalizeAttendanceName, safeLeavesCount } from "@/lib/attendanceCount";
+import { computeAttendanceFlagSummary } from "@/lib/attendanceFlags";
 import { getNextAutoPayslipScheduleLabel } from "@/lib/payslipScheduleUtils";
 import { formatHolidayDateDisplay } from "@/lib/holidayScheduleUtils";
 import { hasEmployeeLeftBeforeMonth } from "@/lib/exEmployeeUtils";
@@ -290,6 +292,7 @@ export default function AdminPage() {
   const [parsingFile, setParsingFile] = useState(false);
   const [attendanceSearch, setAttendanceSearch] = useState("");
   const [exportingAttendanceReport, setExportingAttendanceReport] = useState(false);
+  const [sendingAttendanceEmails, setSendingAttendanceEmails] = useState(false);
 
   // Employees tab
   const [empMonthFilter, setEmpMonthFilter] = useState<string | null>(null);
@@ -2038,33 +2041,48 @@ export default function AdminPage() {
       } else {
         const entry: MonthlyAttendanceData = { ...result, fileName: file.name };
 
-        // Persist to server
-        await fetch("/api/monthly-attendance", {
+        // Persist to server (auto-flags >10:30 yellow / >11:00 red & emails report PDFs to registered emails)
+        const saveRes = await fetch("/api/monthly-attendance", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(entry),
+          body: JSON.stringify({ ...entry, sendEmails: true }),
         });
+        const saveData = await saveRes.json().catch(() => ({}));
+        const savedEntry: MonthlyAttendanceData =
+          saveRes.ok && Array.isArray(saveData?.records)
+            ? { ...entry, records: saveData.records }
+            : entry;
 
         // Update local state
         setMonthlyAttendance((prev) => {
-          const exists = prev.findIndex((m) => m.monthLabel === entry.monthLabel);
+          const exists = prev.findIndex((m) => m.monthLabel === savedEntry.monthLabel);
           if (exists !== -1) {
             const updated = [...prev];
-            updated[exists] = entry;
+            updated[exists] = savedEntry;
             return updated;
           }
-          return [...prev, entry].sort((a, b) => {
+          return [...prev, savedEntry].sort((a, b) => {
             const parse = (label: string) => new Date("01 " + label);
             return parse(a.monthLabel).getTime() - parse(b.monthLabel).getTime();
           });
         });
-        setSelectedMonth(entry.monthLabel);
+        setSelectedMonth(savedEntry.monthLabel);
         setAttendanceSearch("");
+        const yCount = Number(saveData?.lateFlags?.yellow ?? 0);
+        const rCount = Number(saveData?.lateFlags?.red ?? 0);
+        const mailSum = saveData?.emailSummary as { attempted?: number; sent?: number; skipped?: number; failed?: number } | null | undefined;
+        const flagNote =
+          yCount > 0 || rCount > 0
+            ? ` Late flags: ${yCount} Yellow (>10:30), ${rCount} Red (>11:00).`
+            : " No late arrivals after 10:30 AM.";
+        const emailNote = mailSum
+          ? ` Emailed ${mailSum.sent ?? 0}/${mailSum.attempted ?? 0} report(s)${(mailSum.failed ?? 0) > 0 ? ` (${mailSum.failed} failed)` : ""}.`
+          : "";
         setAttendanceUploadMsg({
           type: "success",
-          text: `Parsed ${result.records.length} records for ${result.monthLabel}${
+          text: `Uploaded ${result.records.length} records for ${result.monthLabel}${
             result.rawRange ? ` (${result.rawRange})` : ""
-          }.`,
+          }.${flagNote}${emailNote}`,
         });
       }
     } catch {
@@ -4953,6 +4971,42 @@ export default function AdminPage() {
                     </svg>
                     {exportingAttendanceReport ? "Generating PDF..." : "Download Report (PDF)"}
                   </button>
+                  {/* Send Attendance Report Emails button */}
+                  <button
+                    type="button"
+                    disabled={sendingAttendanceEmails || !activeMonthData || activeMonthData.records.length === 0}
+                    onClick={async () => {
+                      if (!activeMonthData) return;
+                      setSendingAttendanceEmails(true);
+                      setAttendanceUploadMsg(null);
+                      try {
+                        const res = await fetch("/api/monthly-attendance/send-reports", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ monthLabel: activeMonthData.monthLabel }),
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) {
+                          setAttendanceUploadMsg({ type: "error", text: data.error || "Failed to send attendance report emails." });
+                        } else {
+                          setAttendanceUploadMsg({
+                            type: "success",
+                            text: data.message || `Sent attendance report emails for ${activeMonthData.monthLabel}.`,
+                          });
+                        }
+                      } catch {
+                        setAttendanceUploadMsg({ type: "error", text: "Error sending attendance report emails." });
+                      } finally {
+                        setSendingAttendanceEmails(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold transition-colors disabled:opacity-50"
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                    </svg>
+                    {sendingAttendanceEmails ? "Sending Emails..." : "Email Reports"}
+                  </button>
                   {/* Upload button */}
                   <label className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border-2 border-dashed cursor-pointer transition-colors text-sm font-semibold ${
                     parsingFile
@@ -5081,11 +5135,48 @@ export default function AdminPage() {
                     />
                   </div>
 
+                  {/* Overall Month Color-Coded Attendance & Late Flags Bar */}
+                  {(() => {
+                    const totals = filteredRecords.reduce(
+                      (acc, r) => {
+                        const s = computeAttendanceFlagSummary(r);
+                        acc.onTime += s.onTimeDays;
+                        acc.untracked += s.untrackedPresentDays;
+                        acc.yellow += s.lateYellowDays;
+                        acc.red += s.lateRedDays;
+                        acc.wfh += s.wfhDays;
+                        acc.leave += s.leaveDays;
+                        acc.absent += s.absentDays;
+                        return acc;
+                      },
+                      { onTime: 0, untracked: 0, yellow: 0, red: 0, wfh: 0, leave: 0, absent: 0 }
+                    );
+                    const totalSumm = totals.onTime + totals.untracked + totals.yellow + totals.red + totals.wfh + totals.leave + totals.absent;
+                    const presentAll = totals.onTime + totals.untracked + totals.yellow + totals.red + totals.wfh;
+                    const timedAll = totals.onTime + totals.yellow + totals.red;
+                    return (
+                      <div className="mb-4">
+                        <AttendanceStatusBar
+                          title={`${activeMonthData.monthLabel} Team Attendance & Late Flags`}
+                          onTimeDays={totals.onTime}
+                          untrackedPresentDays={totals.untracked}
+                          lateYellowDays={totals.yellow}
+                          lateRedDays={totals.red}
+                          wfhDays={totals.wfh}
+                          leaveDays={totals.leave}
+                          absentDays={totals.absent}
+                          attendanceRate={totalSumm > 0 ? Math.round((presentAll / totalSumm) * 100) : 0}
+                          punctualityRate={timedAll > 0 ? Math.round((totals.onTime / timedAll) * 100) : 100}
+                        />
+                      </div>
+                    );
+                  })()}
+
                   <div className="overflow-x-auto rounded-xl border border-gray-200">
                     <table className="min-w-full text-sm">
                       <thead className="bg-gray-50 border-b border-gray-200">
                         <tr>
-                          {["Emp Code", "Name", "Present", "Absent", "Leaves"].map((h) => (
+                          {["Emp Code", "Name", "Attendance Bar", "Present", ">10:30 (Yellow)", ">11:00 (Red)", "Absent", "Leaves"].map((h) => (
                             <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wide whitespace-nowrap">{h}</th>
                           ))}
                         </tr>
@@ -5093,28 +5184,60 @@ export default function AdminPage() {
                       <tbody className="divide-y divide-gray-100">
                         {filteredRecords.length === 0 ? (
                           <tr>
-                            <td colSpan={5} className="px-4 py-8 text-center text-gray-400 text-sm">No matching records.</td>
+                            <td colSpan={8} className="px-4 py-8 text-center text-gray-400 text-sm">No matching records.</td>
                           </tr>
                         ) : (
-                          filteredRecords.map((record, idx) => (
-                            <tr
-                              key={idx}
-                              onClick={() => setEditingAttRecord({ monthLabel: activeMonthData.monthLabel, record: { ...record } })}
-                              className="hover:bg-[#FFF4EE] cursor-pointer transition-colors"
-                            >
-                              <td className="px-4 py-3 font-mono text-gray-700">{record.employeeCode}</td>
-                              <td className="px-4 py-3 font-medium text-gray-800 whitespace-nowrap">{record.employeeName}</td>
-                              <td className="px-4 py-3 text-center">
-                                <span className="inline-block px-2 py-0.5 rounded-full bg-green-100 text-green-700 font-semibold text-xs">{record.present}</span>
-                              </td>
-                              <td className="px-4 py-3 text-center">
-                                <span className="inline-block px-2 py-0.5 rounded-full bg-red-100 text-red-700 font-semibold text-xs">{record.absent}</span>
-                              </td>
-                              <td className="px-4 py-3 text-center">
-                                <span className="inline-block px-2 py-0.5 rounded-full bg-yellow-100 text-yellow-700 font-semibold text-xs">{record.leaves}</span>
-                              </td>
-                            </tr>
-                          ))
+                          filteredRecords.map((record, idx) => {
+                            const fSum = computeAttendanceFlagSummary(record);
+                            return (
+                              <tr
+                                key={idx}
+                                onClick={() => setEditingAttRecord({ monthLabel: activeMonthData.monthLabel, record: { ...record } })}
+                                className={`cursor-pointer transition-colors ${
+                                  fSum.lateRedDays > 0
+                                    ? "bg-red-50/40 hover:bg-red-50"
+                                    : fSum.lateYellowDays > 0
+                                    ? "bg-yellow-50/40 hover:bg-yellow-50"
+                                    : "hover:bg-[#FFF4EE]"
+                                }`}
+                              >
+                                <td className="px-4 py-3 font-mono text-gray-700">{record.employeeCode}</td>
+                                <td className="px-4 py-3 font-medium text-gray-800 whitespace-nowrap">{record.employeeName}</td>
+                                <td className="px-4 py-3">
+                                  <AttendanceStatusBar
+                                    compact
+                                    onTimeDays={fSum.onTimeDays}
+                                    untrackedPresentDays={fSum.untrackedPresentDays}
+                                    lateYellowDays={fSum.lateYellowDays}
+                                    lateRedDays={fSum.lateRedDays}
+                                    wfhDays={fSum.wfhDays}
+                                    leaveDays={fSum.leaveDays}
+                                    absentDays={fSum.absentDays}
+                                    attendanceRate={fSum.attendanceRate}
+                                  />
+                                </td>
+                                <td className="px-4 py-3 text-center">
+                                  <span className="inline-block px-2 py-0.5 rounded-full bg-green-100 text-green-700 font-semibold text-xs">{record.present}</span>
+                                </td>
+                                <td className="px-4 py-3 text-center">
+                                  <span className={`inline-block px-2 py-0.5 rounded-full font-bold text-xs ${fSum.lateYellowDays > 0 ? "bg-yellow-200 text-yellow-900 border border-yellow-300" : "bg-slate-100 text-slate-400"}`}>
+                                    {fSum.lateYellowDays}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-center">
+                                  <span className={`inline-block px-2 py-0.5 rounded-full font-bold text-xs ${fSum.lateRedDays > 0 ? "bg-red-200 text-red-900 border border-red-300" : "bg-slate-100 text-slate-400"}`}>
+                                    {fSum.lateRedDays}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-center">
+                                  <span className="inline-block px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-semibold text-xs">{record.absent}</span>
+                                </td>
+                                <td className="px-4 py-3 text-center">
+                                  <span className="inline-block px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 font-semibold text-xs">{record.leaves}</span>
+                                </td>
+                              </tr>
+                            );
+                          })
                         )}
                       </tbody>
                     </table>

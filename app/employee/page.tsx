@@ -10,6 +10,7 @@ import { isPredefinedBankHoliday } from "@/lib/bankHolidays";
 import { fuzzySalaryNameMatch, getEmployeeSalarySummary, normalizeSalaryName } from "@/lib/salaryBreakdown";
 import HolidayCalendar from "@/app/components/HolidayCalendar";
 import AttendanceDonutChart from "@/app/components/AttendanceDonutChart";
+import AttendanceStatusBar from "@/app/components/AttendanceStatusBar";
 import EmployeePersonalCalendar, { type EmployeeMonthRecordInput } from "@/app/components/EmployeePersonalCalendar";
 import SalaryCalculationBreakdown from "@/app/components/SalaryCalculationBreakdown";
 import DroxcareLogo from "@/app/components/DroxcareLogo";
@@ -23,6 +24,8 @@ import { AttendanceDayEntry, MonthlyAttendanceData } from "@/types/attendance";
 import { calculateEmployeeLeaveStats } from "@/lib/leaveCalculation";
 import { mergeNormalizedAttendanceRecords, safeLeavesCount } from "@/lib/attendanceCount";
 import { createEmployeeReportPdfBytes } from "@/lib/employeeReportPdf";
+import { createEmployeeMonthlyAttendancePdfBytes, fetchPublicAssetBytes } from "@/lib/attendanceReportPdf";
+import { computeAttendanceFlagSummary, formatMinutesLate } from "@/lib/attendanceFlags";
 import { formatResignationDateDisplay } from "@/lib/resignationUtils";
 
 type Tab = "dashboard" | "payslip" | "leave" | "wfh" | "documents" | "resignation" | "policies" | "profile";
@@ -1941,23 +1944,135 @@ export default function EmployeePage() {
                   })
                   .filter((item): item is EmployeeMonthRecordInput => item !== null);
 
+                const activeEmpMonthRec =
+                  personalMonthRecords.find((m) => m.monthLabel === calcMonthLabel) ??
+                  personalMonthRecords[personalMonthRecords.length - 1] ??
+                  null;
+                const empFlagSummary = activeEmpMonthRec
+                  ? computeAttendanceFlagSummary(activeEmpMonthRec)
+                  : null;
+
                 return (
-                  <EmployeePersonalCalendar
-                    monthRecords={personalMonthRecords}
-                    leaves={myLeaves}
-                    wfhRequests={myWfh}
-                    bankHolidays={policies?.bankHolidays || []}
-                    companyHolidays={policies?.companyHolidays || []}
-                    onOpenFullCalendar={() => setActiveTab("policies")}
-                    onApplyLeaveForDate={(dateStr) => {
-                      setLeaveForm((prev) => ({
-                        ...prev,
-                        fromDate: dateStr,
-                        toDate: dateStr,
-                      }));
-                      setActiveTab("leave");
-                    }}
-                  />
+                  <div className="space-y-4">
+                    {activeEmpMonthRec && empFlagSummary && (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                            My Attendance Breakdown ({activeEmpMonthRec.monthLabel})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const logoBytes = await fetchPublicAssetBytes("/icon-192.png");
+                                const pdfBytes = await createEmployeeMonthlyAttendancePdfBytes({
+                                  employeeName: currentUser.name,
+                                  employeeCode: String((currentUser as { employeeCode?: string }).employeeCode || "-"),
+                                  designation: currentUser.designation,
+                                  department: currentUser.department,
+                                  email: currentUser.email,
+                                  monthLabel: activeEmpMonthRec.monthLabel,
+                                  present: activeEmpMonthRec.present,
+                                  leaves: activeEmpMonthRec.leaves,
+                                  absent: activeEmpMonthRec.absent,
+                                  daily: activeEmpMonthRec.daily,
+                                  logoBytes,
+                                });
+                                const blob = new Blob([Uint8Array.from(pdfBytes)], { type: "application/pdf" });
+                                const url = URL.createObjectURL(blob);
+                                const link = document.createElement("a");
+                                link.href = url;
+                                link.download = `Attendance_Report_${currentUser.name.replace(/[^a-z0-9_-]+/gi, "_")}_${activeEmpMonthRec.monthLabel.replace(/[^a-z0-9_-]+/gi, "_")}.pdf`;
+                                document.body.appendChild(link);
+                                link.click();
+                                document.body.removeChild(link);
+                                URL.revokeObjectURL(url);
+                              } catch {
+                                // Non-fatal
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#121214] hover:bg-[#FF5800] text-white text-xs font-bold transition-colors cursor-pointer"
+                          >
+                            Download Attendance PDF
+                          </button>
+                        </div>
+
+                        <AttendanceStatusBar
+                          title={`${activeEmpMonthRec.monthLabel} Attendance & Late Flags`}
+                          onTimeDays={empFlagSummary.onTimeDays}
+                          untrackedPresentDays={empFlagSummary.untrackedPresentDays}
+                          lateYellowDays={empFlagSummary.lateYellowDays}
+                          lateRedDays={empFlagSummary.lateRedDays}
+                          wfhDays={empFlagSummary.wfhDays}
+                          leaveDays={empFlagSummary.leaveDays}
+                          absentDays={empFlagSummary.absentDays}
+                          attendanceRate={empFlagSummary.attendanceRate}
+                          punctualityRate={empFlagSummary.punctualityRate}
+                        />
+
+                        {empFlagSummary.flaggedEntries.length > 0 && (
+                          <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-4 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs font-extrabold text-[#121214] uppercase tracking-wide">
+                                Flagged Late Arrivals ({empFlagSummary.flaggedEntries.length} Day{empFlagSummary.flaggedEntries.length > 1 ? "s" : ""})
+                              </span>
+                              <div className="flex items-center gap-2 text-[11px] font-bold">
+                                <span className="px-2 py-0.5 rounded-full bg-yellow-200 text-yellow-900">
+                                  Yellow (&gt;10:30): {empFlagSummary.lateYellowDays}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full bg-red-200 text-red-900">
+                                  Red (&gt;11:00): {empFlagSummary.lateRedDays}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                              {empFlagSummary.flaggedEntries.map((f) => (
+                                <div
+                                  key={f.date}
+                                  className={`flex items-center justify-between px-3 py-2 rounded-xl border text-xs ${
+                                    f.flag === "late_red"
+                                      ? "bg-red-50 border-red-200 text-red-800"
+                                      : "bg-yellow-50 border-yellow-300 text-yellow-900"
+                                  }`}
+                                >
+                                  <div>
+                                    <div className="font-bold">{f.date}</div>
+                                    <div className="text-[11px] font-mono opacity-80">{f.formattedTime}</div>
+                                  </div>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full font-extrabold text-[10px] ${
+                                      f.flag === "late_red"
+                                        ? "bg-red-500 text-white"
+                                        : "bg-yellow-400 text-slate-900"
+                                    }`}
+                                  >
+                                    {f.flag === "late_red" ? "RED >11:00" : "YELLOW >10:30"} ({formatMinutesLate(f.lateMinutes)})
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <EmployeePersonalCalendar
+                      monthRecords={personalMonthRecords}
+                      leaves={myLeaves}
+                      wfhRequests={myWfh}
+                      bankHolidays={policies?.bankHolidays || []}
+                      companyHolidays={policies?.companyHolidays || []}
+                      onOpenFullCalendar={() => setActiveTab("policies")}
+                      onApplyLeaveForDate={(dateStr) => {
+                        setLeaveForm((prev) => ({
+                          ...prev,
+                          fromDate: dateStr,
+                          toDate: dateStr,
+                        }));
+                        setActiveTab("leave");
+                      }}
+                    />
+                  </div>
                 );
               })()}
             </div>

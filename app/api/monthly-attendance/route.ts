@@ -1,7 +1,12 @@
+import fs from "fs";
+import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import { getCollection, getDoc, updateDoc, deleteDoc } from "@/lib/localdb";
 import { isPredefinedBankHoliday } from "@/lib/bankHolidays";
 import { computeCountsFromDaily, normalizeAttendanceName } from "@/lib/attendanceCount";
+import { annotateDailyWithFlags, computeAttendanceFlagSummary } from "@/lib/attendanceFlags";
+import { createEmployeeMonthlyAttendancePdfBytes } from "@/lib/attendanceReportPdf";
+import { sendAttendanceReportEmail } from "@/lib/emailService";
 import { savePayslipsForMonth, type PayrollAttendanceRecord, type PayrollUser } from "@/lib/payroll";
 import { generateMonthlyPayroll } from "@/lib/payrollService";
 import { requireAdmin, requireAuth } from "@/lib/authServer";
@@ -86,7 +91,139 @@ type WfhDoc = {
 type UserDoc = {
   id: string;
   name: string;
+  email?: string;
+  employeeCode?: string;
+  designation?: string;
+  department?: string;
+  role?: string;
+  isExEmployee?: boolean;
 };
+
+function readDroxcareLogoBytes(): Uint8Array | null {
+  try {
+    const p = path.join(process.cwd(), "public", "droxcare-logo.png");
+    if (fs.existsSync(p)) return new Uint8Array(fs.readFileSync(p));
+  } catch {
+    // Non-fatal
+  }
+  return null;
+}
+
+function enrichRecordsWithLateFlags(records: AttRecord[]): AttRecord[] {
+  return records.map((rec) => {
+    const annotatedDaily = Array.isArray(rec.daily) ? annotateDailyWithFlags(rec.daily) : undefined;
+    const summary = computeAttendanceFlagSummary({
+      present: Number(rec.present) || 0,
+      absent: Number(rec.absent) || 0,
+      leaves: Number(rec.leaves) || 0,
+      daily: annotatedDaily,
+    });
+    return {
+      ...rec,
+      onTimeDays: summary.onTimeDays,
+      lateYellowDays: summary.lateYellowDays,
+      lateRedDays: summary.lateRedDays,
+      wfhDays: summary.wfhDays,
+      ...(annotatedDaily ? { daily: annotatedDaily } : {}),
+    };
+  });
+}
+
+async function dispatchAttendanceReportEmailsForMonth(params: {
+  monthLabel: string;
+  rawRange?: string;
+  records: AttRecord[];
+  users: UserDoc[];
+}): Promise<{ attempted: number; sent: number; skipped: number; failed: number; errors: string[] }> {
+  const { monthLabel, rawRange, records, users } = params;
+  const userByName = new Map<string, UserDoc>();
+  const userByCode = new Map<string, UserDoc>();
+  for (const u of users) {
+    if (u.name) userByName.set(normalizeAttendanceName(u.name), u);
+    if (u.employeeCode) userByCode.set(String(u.employeeCode).trim().toUpperCase(), u);
+  }
+
+  const logoBytes = readDroxcareLogoBytes();
+  let attempted = 0;
+  let sent = 0;
+  let skipped = 0;
+  let failed = 0;
+  const errors: string[] = [];
+
+  for (const rec of records) {
+    const matchedUser =
+      userByName.get(normalizeAttendanceName(rec.employeeName)) ||
+      (rec.employeeCode ? userByCode.get(String(rec.employeeCode).trim().toUpperCase()) : undefined);
+
+    const email = String(matchedUser?.email ?? "").trim().toLowerCase();
+    if (!email || !email.includes("@") || matchedUser?.isExEmployee) {
+      skipped += 1;
+      continue;
+    }
+
+    attempted += 1;
+    try {
+      const summary = computeAttendanceFlagSummary({
+        present: Number(rec.present) || 0,
+        absent: Number(rec.absent) || 0,
+        leaves: Number(rec.leaves) || 0,
+        daily: rec.daily,
+      });
+
+      const pdfBytes = await createEmployeeMonthlyAttendancePdfBytes({
+        employeeName: rec.employeeName || matchedUser?.name || "Employee",
+        employeeCode: rec.employeeCode || matchedUser?.employeeCode || "-",
+        designation: matchedUser?.designation,
+        department: matchedUser?.department,
+        email,
+        monthLabel,
+        rawRange,
+        present: Number(rec.present) || 0,
+        leaves: Number(rec.leaves) || 0,
+        absent: Number(rec.absent) || 0,
+        daily: rec.daily,
+        logoBytes,
+      });
+
+      const res = await sendAttendanceReportEmail({
+        employeeName: rec.employeeName || matchedUser?.name || "Employee",
+        employeeEmail: email,
+        employeeCode: rec.employeeCode || matchedUser?.employeeCode || "-",
+        designation: matchedUser?.designation,
+        department: matchedUser?.department,
+        monthLabel,
+        present: Number(rec.present) || 0,
+        onTimeDays: summary.onTimeDays + summary.untrackedPresentDays,
+        lateYellowDays: summary.lateYellowDays,
+        lateRedDays: summary.lateRedDays,
+        wfhDays: summary.wfhDays,
+        leaves: Number(rec.leaves) || 0,
+        absent: Number(rec.absent) || 0,
+        attendanceRate: summary.attendanceRate,
+        punctualityRate: summary.punctualityRate,
+        flaggedDays: summary.flaggedEntries.map((f) => ({
+          date: f.date,
+          formattedTime: f.formattedTime,
+          flag: f.flag,
+          lateMinutes: f.lateMinutes,
+        })),
+        pdfBytes,
+      });
+
+      if (res.success) {
+        sent += 1;
+      } else {
+        failed += 1;
+        errors.push(`${rec.employeeName}: ${res.error || "Send failed"}`);
+      }
+    } catch (err) {
+      failed += 1;
+      errors.push(`${rec.employeeName}: ${err instanceof Error ? err.message : "Error"}`);
+    }
+  }
+
+  return { attempted, sent, skipped, failed, errors: errors.slice(0, 10) };
+}
 
 function applyDailyStatusIdempotent(
   records: AttRecord[],
@@ -289,7 +426,7 @@ export async function POST(req: NextRequest) {
     const auth = await requireAdmin(req);
     if (auth.error) return auth.error;
     const body = await req.json();
-    const { monthLabel, rawRange, fileName, records } = body;
+    const { monthLabel, rawRange, fileName, records, sendEmails = true } = body;
 
     if (!monthLabel || !Array.isArray(records)) {
       return NextResponse.json(
@@ -327,15 +464,17 @@ export async function POST(req: NextRequest) {
     if (typeof policiesDoc?.pfRate === "number") payrollConfig.pfRate = policiesDoc.pfRate;
     if (typeof policiesDoc?.taxRate === "number") payrollConfig.taxRate = policiesDoc.taxRate;
 
-    const adjustedRecords = reconcileMonthRecords({
-      monthLabel,
-      records: records as AttRecord[],
-      userNameById,
-      leaves,
-      wfhRequests,
-      bankHolidays,
-      companyHolidays,
-    });
+    const adjustedRecords = enrichRecordsWithLateFlags(
+      reconcileMonthRecords({
+        monthLabel,
+        records: records as AttRecord[],
+        userNameById,
+        leaves,
+        wfhRequests,
+        bankHolidays,
+        companyHolidays,
+      })
+    );
 
     const docId = toDocId(monthLabel);
     await updateDoc("monthlyAttendance", docId, { monthLabel, rawRange, fileName, records: adjustedRecords });
@@ -354,7 +493,30 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    return NextResponse.json({ message: "Saved.", docId, records: adjustedRecords }, { status: 200 });
+    const totalYellowFlags = adjustedRecords.reduce((s, r) => s + (Number(r.lateYellowDays) || 0), 0);
+    const totalRedFlags = adjustedRecords.reduce((s, r) => s + (Number(r.lateRedDays) || 0), 0);
+
+    let emailSummary: { attempted: number; sent: number; skipped: number; failed: number; errors: string[] } | null =
+      null;
+    if (sendEmails !== false) {
+      emailSummary = await dispatchAttendanceReportEmailsForMonth({
+        monthLabel,
+        rawRange,
+        records: adjustedRecords,
+        users,
+      });
+    }
+
+    return NextResponse.json(
+      {
+        message: "Saved.",
+        docId,
+        records: adjustedRecords,
+        lateFlags: { yellow: totalYellowFlags, red: totalRedFlags },
+        emailSummary,
+      },
+      { status: 200 }
+    );
   } catch (error) {
     console.error("POST monthly-attendance error:", error);
     return NextResponse.json({ error: "Internal server error." }, { status: 500 });

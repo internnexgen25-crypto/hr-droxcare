@@ -1,4 +1,13 @@
 import { PDFDocument, PDFImage, PDFPage, StandardFonts, rgb } from "pdf-lib";
+import {
+  computeAttendanceFlagSummary,
+  formatMinutesLate,
+  formatPunchInTime,
+  getLateFlag,
+} from "@/lib/attendanceFlags";
+import type { AttendanceDayEntry } from "@/types/attendance";
+
+export const HRIS_PORTAL_LOGIN_URL = "https://hrdroxcare.vercel.app/login";
 
 export interface AttendanceReportEmployeeRow {
   employeeCode: string;
@@ -8,6 +17,8 @@ export interface AttendanceReportEmployeeRow {
   present: number;
   leaves: number;
   absent: number;
+  lateYellowDays?: number;
+  lateRedDays?: number;
 }
 
 export interface MonthlyAttendanceReportInput {
@@ -775,11 +786,11 @@ export async function createMonthlyAttendanceReportPdfBytes(
     });
     drawSafeText(
       pg,
-      "Confidential HR Attendance Report - Generated via Droxcare HRIS",
+      `Confidential HR Attendance Report - ${HRIS_PORTAL_LOGIN_URL}`,
       MARGIN,
       20,
       fonts.regular,
-      8,
+      7.6,
       COLOR_MUTED
     );
     drawSafeText(
@@ -792,6 +803,432 @@ export async function createMonthlyAttendanceReportPdfBytes(
       COLOR_SLATE,
       { align: "right" }
     );
+  });
+
+  return pdfDoc.save();
+}
+
+export interface EmployeeMonthlyAttendancePdfInput {
+  employeeName: string;
+  employeeCode: string;
+  designation?: string;
+  department?: string;
+  email?: string;
+  monthLabel: string;
+  rawRange?: string;
+  present: number;
+  leaves: number;
+  absent: number;
+  daily?: AttendanceDayEntry[];
+  logoBytes?: Uint8Array | null;
+}
+
+const COLOR_YELLOW = rgb(0.918, 0.702, 0.031); // #EAB308
+const COLOR_YELLOW_BG = rgb(0.996, 0.976, 0.765); // #FEF9C3
+const COLOR_YELLOW_TEXT = rgb(0.522, 0.302, 0.055); // #854D0E
+const COLOR_RED = rgb(0.937, 0.267, 0.267); // #EF4444
+const COLOR_RED_BG = rgb(0.996, 0.886, 0.886); // #FEE2E2
+const COLOR_RED_TEXT = rgb(0.6, 0.106, 0.106); // #991B1B
+const COLOR_EMERALD_BG = rgb(0.863, 0.988, 0.906); // #DCFCE7
+const COLOR_EMERALD_TEXT = rgb(0.086, 0.396, 0.204); // #166534
+const COLOR_BLUE = rgb(0.231, 0.51, 0.965); // #3B82F6
+const COLOR_BLUE_BG = rgb(0.859, 0.918, 0.996); // #DBEAFE
+const COLOR_PURPLE = rgb(0.545, 0.361, 0.965); // #8B5CF6
+const COLOR_PURPLE_BG = rgb(0.929, 0.914, 0.996); // #EDE9FE
+
+function formatShortDayName(dateStr: string): string {
+  const d = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return "-";
+  return d.toLocaleDateString("en-US", { weekday: "short" });
+}
+
+function formatDisplayDate(dateStr: string): string {
+  const d = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+}
+
+/**
+ * Generates a polished, executive individual employee Monthly Attendance Report PDF
+ * featuring:
+ * - Late arrival flags: Yellow (> 10:30 AM) and Red (> 11:00 AM)
+ * - Segmented color-coded visual Attendance Bar with legend
+ * - Summary KPI cards (Present, On Time, >10:30 Yellow, >11:00 Red, Leaves, Absent)
+ * - Complete daily breakdown table with punch-in times, status & late minutes
+ * - Proper portal login link (https://hrdroxcare.vercel.app/login)
+ */
+export async function createEmployeeMonthlyAttendancePdfBytes(
+  input: EmployeeMonthlyAttendancePdfInput
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+
+  let logoImg: PDFImage | null = null;
+  if (input.logoBytes && input.logoBytes.length > 0) {
+    try {
+      logoImg = await pdfDoc.embedPng(input.logoBytes);
+    } catch {
+      logoImg = null;
+    }
+  }
+
+  const summary = computeAttendanceFlagSummary({
+    present: input.present,
+    absent: input.absent,
+    leaves: input.leaves,
+    daily: input.daily,
+  });
+
+  const sortedDaily = Array.isArray(input.daily)
+    ? [...input.daily].sort((a, b) => a.date.localeCompare(b.date))
+    : [];
+
+  const drawHeader = (page: PDFPage, isContinuation = false) => {
+    const h = isContinuation ? 56 : 86;
+    page.drawRectangle({ x: 0, y: PAGE_H - h, width: PAGE_W, height: h, color: COLOR_INK });
+    page.drawRectangle({ x: 0, y: PAGE_H - h - 4, width: PAGE_W, height: 4, color: COLOR_ORANGE });
+
+    let titleX = MARGIN;
+    if (logoImg) {
+      const dims = logoImg.scaleToFit(isContinuation ? 26 : 36, isContinuation ? 26 : 36);
+      page.drawImage(logoImg, {
+        x: MARGIN,
+        y: PAGE_H - h / 2 - dims.height / 2,
+        width: dims.width,
+        height: dims.height,
+      });
+      titleX = MARGIN + dims.width + 12;
+    }
+
+    drawSafeText(
+      page,
+      isContinuation ? "DAILY ATTENDANCE LOG (CONTINUED)" : "MONTHLY ATTENDANCE REPORT",
+      titleX,
+      PAGE_H - (isContinuation ? 27 : 34),
+      bold,
+      isContinuation ? 11.5 : 16,
+      COLOR_WHITE
+    );
+    drawSafeText(
+      page,
+      isContinuation
+        ? `${input.employeeName} (${input.employeeCode || "-"})  |  ${input.monthLabel}`
+        : `Droxcare HRIS Portal  |  ${input.monthLabel}${input.rawRange ? `  (${input.rawRange})` : ""}`,
+      titleX,
+      PAGE_H - (isContinuation ? 42 : 52),
+      regular,
+      isContinuation ? 8.5 : 9.5,
+      rgb(0.84, 0.86, 0.9)
+    );
+
+    if (!isContinuation) {
+      const badgeW = 92;
+      const badgeH = 22;
+      page.drawRectangle({
+        x: PAGE_W - MARGIN - badgeW,
+        y: PAGE_H - 46,
+        width: badgeW,
+        height: badgeH,
+        color: COLOR_ORANGE,
+      });
+      drawSafeText(
+        page,
+        `${summary.attendanceRate}% PRESENT`,
+        PAGE_W - MARGIN - badgeW / 2,
+        PAGE_H - 38.5,
+        bold,
+        8.5,
+        COLOR_WHITE,
+        { align: "center" }
+      );
+      drawSafeText(
+        page,
+        `Punctuality: ${summary.punctualityRate}%`,
+        PAGE_W - MARGIN,
+        PAGE_H - 64,
+        regular,
+        8.2,
+        rgb(0.84, 0.86, 0.9),
+        { align: "right" }
+      );
+    }
+  };
+
+  const page1 = pdfDoc.addPage([PAGE_W, PAGE_H]);
+  drawHeader(page1, false);
+
+  let y = PAGE_H - 110;
+
+  // Employee Profile Card
+  page1.drawRectangle({
+    x: MARGIN,
+    y: y - 46,
+    width: CONTENT_W,
+    height: 46,
+    color: COLOR_SOFT_BG,
+    borderColor: COLOR_BORDER,
+    borderWidth: 0.8,
+  });
+  drawSafeText(page1, input.employeeName || "Employee", MARGIN + 12, y - 18, bold, 12, COLOR_INK, {
+    maxWidth: 270,
+  });
+  const roleLine = [input.designation, input.department].filter(Boolean).join(" • ") || "Staff Member";
+  drawSafeText(page1, roleLine, MARGIN + 12, y - 34, regular, 8.8, COLOR_SLATE, { maxWidth: 270 });
+
+  drawSafeText(page1, `Emp Code: ${input.employeeCode || "-"}`, PAGE_W - MARGIN - 12, y - 18, bold, 9, COLOR_INK, {
+    align: "right",
+  });
+  if (input.email) {
+    drawSafeText(page1, input.email, PAGE_W - MARGIN - 12, y - 34, regular, 8.2, COLOR_MUTED, {
+      align: "right",
+      maxWidth: 210,
+    });
+  }
+
+  y -= 62;
+
+  // 6 Color-Coded KPI Cards
+  const cards = [
+    { label: "PRESENT", value: String(summary.presentTotal), accent: COLOR_EMERALD, bg: COLOR_EMERALD_BG, txt: COLOR_EMERALD_TEXT },
+    { label: "ON TIME", value: String(summary.onTimeDays), accent: COLOR_EMERALD, bg: COLOR_SOFT_BG, txt: COLOR_EMERALD_TEXT },
+    { label: "LATE >10:30", value: String(summary.lateYellowDays), accent: COLOR_YELLOW, bg: COLOR_YELLOW_BG, txt: COLOR_YELLOW_TEXT },
+    { label: "LATE >11:00", value: String(summary.lateRedDays), accent: COLOR_RED, bg: COLOR_RED_BG, txt: COLOR_RED_TEXT },
+    { label: "LEAVES", value: String(summary.leaveDays), accent: COLOR_PURPLE, bg: COLOR_PURPLE_BG, txt: COLOR_PURPLE },
+    { label: "ABSENT", value: String(summary.absentDays), accent: COLOR_ROSE, bg: rgb(1, 0.94, 0.95), txt: COLOR_ROSE },
+  ];
+  const gap = 7;
+  const cardW = (CONTENT_W - gap * (cards.length - 1)) / cards.length;
+  cards.forEach((c, idx) => {
+    const cx = MARGIN + idx * (cardW + gap);
+    page1.drawRectangle({
+      x: cx,
+      y: y - 48,
+      width: cardW,
+      height: 48,
+      color: c.bg,
+      borderColor: COLOR_BORDER,
+      borderWidth: 0.7,
+    });
+    page1.drawRectangle({ x: cx, y: y - 3, width: cardW, height: 3, color: c.accent });
+    drawSafeText(page1, c.label, cx + cardW / 2, y - 16, bold, 6.7, COLOR_SLATE, { align: "center" });
+    drawSafeText(page1, c.value, cx + cardW / 2, y - 36, bold, 16, c.txt, { align: "center" });
+  });
+
+  y -= 66;
+
+  // Color-Coded Visual Attendance Bar Section
+  drawSafeText(page1, "ATTENDANCE BREAKDOWN BAR", MARGIN, y, bold, 8.8, COLOR_INK);
+  drawSafeText(
+    page1,
+    "Green: On Time (<=10:30)  |  Yellow: After 10:30 AM  |  Red: After 11:00 AM",
+    PAGE_W - MARGIN,
+    y,
+    regular,
+    7.2,
+    COLOR_MUTED,
+    { align: "right" }
+  );
+  y -= 20;
+
+  const barH = 16;
+  page1.drawRectangle({ x: MARGIN, y: y, width: CONTENT_W, height: barH, color: rgb(0.92, 0.93, 0.95) });
+
+  const segments = [
+    { label: "On Time", value: summary.onTimeDays + summary.untrackedPresentDays, color: COLOR_EMERALD },
+    { label: ">10:30 Yellow", value: summary.lateYellowDays, color: COLOR_YELLOW },
+    { label: ">11:00 Red", value: summary.lateRedDays, color: COLOR_RED },
+    { label: "WFH", value: summary.wfhDays, color: COLOR_BLUE },
+    { label: "Leave", value: summary.leaveDays, color: COLOR_PURPLE },
+    { label: "Absent", value: summary.absentDays, color: COLOR_ROSE },
+  ];
+  const barTotal = segments.reduce((s, seg) => s + seg.value, 0);
+  if (barTotal > 0) {
+    let curX = MARGIN;
+    for (const seg of segments) {
+      if (seg.value <= 0) continue;
+      const w = (seg.value / barTotal) * CONTENT_W;
+      page1.drawRectangle({ x: curX, y, width: w, height: barH, color: seg.color });
+      curX += w;
+    }
+  }
+
+  y -= 14;
+  // Legend row
+  let legX = MARGIN;
+  for (const seg of segments) {
+    const pct = barTotal > 0 ? Math.round((seg.value / barTotal) * 100) : 0;
+    const labelStr = `${seg.label}: ${seg.value} (${pct}%)`;
+    page1.drawRectangle({ x: legX, y: y - 1, width: 7, height: 7, color: seg.color });
+    drawSafeText(page1, labelStr, legX + 10, y, regular, 7.2, COLOR_SLATE);
+    legX += 10 + regular.widthOfTextAtSize(labelStr, 7.2) + 12;
+  }
+
+  y -= 20;
+
+  // Daily Attendance Table
+  drawSafeText(page1, "DAILY ATTENDANCE & LATE ARRIVAL DETAILS", MARGIN, y, bold, 9.2, COLOR_INK);
+  if (summary.totalFlaggedDays > 0) {
+    drawSafeText(
+      page1,
+      `${summary.totalFlaggedDays} Flagged Late Day(s): ${summary.lateYellowDays} Yellow, ${summary.lateRedDays} Red`,
+      PAGE_W - MARGIN,
+      y,
+      bold,
+      7.8,
+      summary.lateRedDays > 0 ? COLOR_RED_TEXT : COLOR_YELLOW_TEXT,
+      { align: "right" }
+    );
+  }
+  y -= 10;
+
+  const colX = {
+    date: MARGIN + 8,
+    day: MARGIN + 86,
+    time: MARGIN + 132,
+    status: MARGIN + 220,
+    flag: MARGIN + 305,
+    late: PAGE_W - MARGIN - 10,
+  };
+
+  const drawTableHeader = (pg: PDFPage, topY: number) => {
+    pg.drawRectangle({ x: MARGIN, y: topY - 22, width: CONTENT_W, height: 22, color: COLOR_INK });
+    const ty = topY - 14.5;
+    drawSafeText(pg, "DATE", colX.date, ty, bold, 7.5, COLOR_WHITE);
+    drawSafeText(pg, "DAY", colX.day, ty, bold, 7.5, COLOR_WHITE);
+    drawSafeText(pg, "PUNCH-IN", colX.time, ty, bold, 7.5, COLOR_WHITE);
+    drawSafeText(pg, "STATUS", colX.status, ty, bold, 7.5, COLOR_WHITE);
+    drawSafeText(pg, "LATE FLAG", colX.flag, ty, bold, 7.5, COLOR_WHITE);
+    drawSafeText(pg, "DELAY", colX.late, ty, bold, 7.5, COLOR_WHITE, { align: "right" });
+    return topY - 22;
+  };
+
+  let curPage = page1;
+  let curY = drawTableHeader(curPage, y);
+  const rowH = 18.5;
+
+  if (sortedDaily.length === 0) {
+    curPage.drawRectangle({
+      x: MARGIN,
+      y: curY - 34,
+      width: CONTENT_W,
+      height: 34,
+      color: COLOR_SOFT_BG,
+      borderColor: COLOR_BORDER,
+      borderWidth: 0.6,
+    });
+    drawSafeText(
+      curPage,
+      "Summary-only attendance record (no daily punch-in timestamps uploaded for this month).",
+      PAGE_W / 2,
+      curY - 20,
+      regular,
+      8.5,
+      COLOR_MUTED,
+      { align: "center" }
+    );
+  } else {
+    sortedDaily.forEach((entry, idx) => {
+      if (curY - rowH < 50) {
+        curPage = pdfDoc.addPage([PAGE_W, PAGE_H]);
+        drawHeader(curPage, true);
+        curY = drawTableHeader(curPage, PAGE_H - 78);
+      }
+
+      const flag = entry.lateFlag || getLateFlag(entry);
+      const lateMins = flag === "late_yellow" || flag === "late_red" ? (entry.lateMinutes ?? 0) : 0;
+
+      let rowBg = idx % 2 === 1 ? COLOR_SOFT_BG : COLOR_WHITE;
+      if (flag === "late_red") rowBg = COLOR_RED_BG;
+      else if (flag === "late_yellow") rowBg = COLOR_YELLOW_BG;
+
+      curPage.drawRectangle({
+        x: MARGIN,
+        y: curY - rowH,
+        width: CONTENT_W,
+        height: rowH,
+        color: rowBg,
+        borderColor: COLOR_BORDER,
+        borderWidth: 0.35,
+      });
+
+      const ty = curY - 12.5;
+      drawSafeText(curPage, formatDisplayDate(entry.date), colX.date, ty, bold, 7.8, COLOR_INK);
+      drawSafeText(curPage, formatShortDayName(entry.date), colX.day, ty, regular, 7.6, COLOR_SLATE);
+      drawSafeText(
+        curPage,
+        entry.status === "wfh" ? "WFH" : entry.time ? formatPunchInTime(entry.time) : "-",
+        colX.time,
+        ty,
+        flag === "late_red" || flag === "late_yellow" ? bold : regular,
+        7.8,
+        flag === "late_red" ? COLOR_RED_TEXT : flag === "late_yellow" ? COLOR_YELLOW_TEXT : COLOR_INK
+      );
+
+      const statusUpper = String(entry.status || "-").toUpperCase();
+      let statusColor = COLOR_SLATE;
+      if (entry.status === "present") statusColor = COLOR_EMERALD_TEXT;
+      else if (entry.status === "wfh") statusColor = COLOR_BLUE;
+      else if (entry.status === "leave") statusColor = COLOR_PURPLE;
+      else if (entry.status === "absent") statusColor = COLOR_ROSE;
+      drawSafeText(curPage, statusUpper, colX.status, ty, bold, 7.4, statusColor);
+
+      // Flag pill badge
+      if (flag === "late_red") {
+        curPage.drawRectangle({ x: colX.flag - 2, y: curY - rowH + 3.2, width: 92, height: 12, color: COLOR_RED });
+        drawSafeText(curPage, "RED: AFTER 11:00 AM", colX.flag + 44, curY - rowH + 6.5, bold, 6.4, COLOR_WHITE, {
+          align: "center",
+        });
+      } else if (flag === "late_yellow") {
+        curPage.drawRectangle({ x: colX.flag - 2, y: curY - rowH + 3.2, width: 92, height: 12, color: COLOR_YELLOW });
+        drawSafeText(curPage, "YELLOW: > 10:30 AM", colX.flag + 44, curY - rowH + 6.5, bold, 6.4, COLOR_INK, {
+          align: "center",
+        });
+      } else if (flag === "on_time") {
+        curPage.drawRectangle({ x: colX.flag - 2, y: curY - rowH + 3.2, width: 64, height: 12, color: COLOR_EMERALD });
+        drawSafeText(curPage, "ON TIME", colX.flag + 30, curY - rowH + 6.5, bold, 6.4, COLOR_WHITE, {
+          align: "center",
+        });
+      } else {
+        drawSafeText(curPage, "-", colX.flag, ty, regular, 7.6, COLOR_MUTED);
+      }
+
+      drawSafeText(
+        curPage,
+        lateMins > 0 ? formatMinutesLate(lateMins) : flag === "on_time" ? "On Time" : "-",
+        colX.late,
+        ty,
+        lateMins > 0 ? bold : regular,
+        7.6,
+        flag === "late_red" ? COLOR_RED_TEXT : flag === "late_yellow" ? COLOR_YELLOW_TEXT : COLOR_MUTED,
+        { align: "right" }
+      );
+
+      curY -= rowH;
+    });
+  }
+
+  // Footers with proper portal URL on every page
+  const pages = pdfDoc.getPages();
+  pages.forEach((pg, index) => {
+    pg.drawLine({
+      start: { x: MARGIN, y: 34 },
+      end: { x: PAGE_W - MARGIN, y: 34 },
+      thickness: 0.6,
+      color: COLOR_BORDER,
+    });
+    drawSafeText(
+      pg,
+      `Droxcare HR Management Portal  |  Login: ${HRIS_PORTAL_LOGIN_URL}`,
+      MARGIN,
+      20,
+      regular,
+      7.6,
+      COLOR_MUTED
+    );
+    drawSafeText(pg, `Page ${index + 1} of ${pages.length}`, PAGE_W - MARGIN, 20, bold, 8, COLOR_SLATE, {
+      align: "right",
+    });
   });
 
   return pdfDoc.save();

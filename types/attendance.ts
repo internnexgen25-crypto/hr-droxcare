@@ -5,6 +5,10 @@ export interface AttendanceRecord {
   leaves: number;
   absent: number;
   balance: number;
+  onTimeDays?: number;
+  lateYellowDays?: number;
+  lateRedDays?: number;
+  wfhDays?: number;
   daily?: AttendanceDayEntry[];
 }
 
@@ -14,6 +18,8 @@ export interface AttendanceDayEntry {
   status: "present" | "absent" | "holiday" | "leave" | "wfh" | "halfday";
   leaveType?: "SL" | "PL" | "CL";
   isManual?: boolean;
+  lateFlag?: "on_time" | "late_yellow" | "late_red";
+  lateMinutes?: number;
 }
 
 export interface MonthlyAttendanceData {

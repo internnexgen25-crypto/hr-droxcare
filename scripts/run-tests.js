@@ -1610,6 +1610,73 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected Aptos fonts, spaced Offer PDF rendering, and Krunal Send Email flow"
   );
   console.log("[PASS] Aptos Offer Letter font, vertical spacing & Send Email button tests");
+
+  // 37. Late-arrival flagging (>10:30 yellow, >11:00 red), attendance bar PDF & email tests
+  const attFlags = loadTsModule("lib/attendanceFlags.ts");
+  assert.strictEqual(attFlags.getLateFlag({ status: "present", time: "09:50" }), "on_time");
+  assert.strictEqual(attFlags.getLateFlag({ status: "present", time: "10:30" }), "on_time");
+  assert.strictEqual(attFlags.getLateFlag({ status: "present", time: "10:31" }), "late_yellow");
+  assert.strictEqual(attFlags.getLateFlag({ status: "present", time: "10:55 - 19:00" }), "late_yellow");
+  assert.strictEqual(attFlags.getLateFlag({ status: "present", time: "11:00" }), "late_yellow");
+  assert.strictEqual(attFlags.getLateFlag({ status: "present", time: "11:01" }), "late_red");
+  assert.strictEqual(attFlags.getLateFlag({ status: "present", time: "11:45 AM" }), "late_red");
+  assert.strictEqual(attFlags.getLateFlag({ status: "absent", time: "11:45" }), "none");
+  assert.strictEqual(attFlags.getLateMinutes("11:15"), 45);
+
+  const sampleDaily = [
+    { date: "2026-12-01", time: "09:55", status: "present" },
+    { date: "2026-12-02", time: "10:42", status: "present" },
+    { date: "2026-12-03", time: "11:18", status: "present" },
+    { date: "2026-12-04", time: "WFH", status: "wfh" },
+    { date: "2026-12-05", time: "", status: "leave" },
+    { date: "2026-12-06", time: "", status: "absent" },
+  ];
+  const flagSum = attFlags.computeAttendanceFlagSummary({
+    present: 4,
+    absent: 1,
+    leaves: 1,
+    daily: sampleDaily,
+  });
+  assert.strictEqual(flagSum.onTimeDays, 1);
+  assert.strictEqual(flagSum.lateYellowDays, 1);
+  assert.strictEqual(flagSum.lateRedDays, 1);
+  assert.strictEqual(flagSum.wfhDays, 1);
+  assert.strictEqual(flagSum.leaveDays, 1);
+  assert.strictEqual(flagSum.absentDays, 1);
+  assert.strictEqual(flagSum.flaggedEntries.length, 2);
+
+  const attReportPdfMod = loadTsModule("lib/attendanceReportPdf.ts");
+  const empAttPdfBytes = await attReportPdfMod.createEmployeeMonthlyAttendancePdfBytes({
+    employeeName: "Aarav Sharma",
+    employeeCode: "NEX01",
+    designation: "Engineer",
+    department: "Operations",
+    email: "aarav@example.com",
+    monthLabel: "Dec 2026",
+    present: 4,
+    leaves: 1,
+    absent: 1,
+    daily: sampleDaily,
+  });
+  const emailSvcSrc = fs.readFileSync(path.join(process.cwd(), "lib", "emailService.ts"), "utf8");
+  const monthlyAttApiSrc = fs.readFileSync(
+    path.join(process.cwd(), "app", "api", "monthly-attendance", "route.ts"),
+    "utf8"
+  );
+  const sendReportsApiSrc = fs.readFileSync(
+    path.join(process.cwd(), "app", "api", "monthly-attendance", "send-reports", "route.ts"),
+    "utf8"
+  );
+  assert(
+    Buffer.from(empAttPdfBytes).subarray(0, 5).toString("ascii") === "%PDF-" &&
+      emailSvcSrc.includes("export async function sendAttendanceReportEmail") &&
+      emailSvcSrc.includes("https://hrdroxcare.vercel.app/login") &&
+      monthlyAttApiSrc.includes("enrichRecordsWithLateFlags") &&
+      monthlyAttApiSrc.includes("dispatchAttendanceReportEmailsForMonth") &&
+      sendReportsApiSrc.includes("sendAttendanceReportEmail"),
+    "Expected late flagging, employee attendance PDF, branded email with login link & auto-send on upload"
+  );
+  console.log("[PASS] late-arrival flagging (>10:30 yellow, >11:00 red), attendance bar PDF & email tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

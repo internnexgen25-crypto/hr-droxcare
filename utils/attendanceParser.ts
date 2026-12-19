@@ -2,6 +2,7 @@ import * as XLSX from "xlsx";
 import { AttendanceDayEntry, AttendanceRecord, MonthlyAttendanceData } from "@/types/attendance";
 import { isPredefinedBankHoliday } from "@/lib/bankHolidays";
 import { computeCountsFromDaily, normalizeAttendanceName } from "@/lib/attendanceCount";
+import { annotateDailyWithFlags, computeAttendanceFlagSummary } from "@/lib/attendanceFlags";
 
 // The parser dynamically locates summary columns by reading the header row (row index 9).
 // This makes it robust against months with different day counts (28 / 29 / 30 / 31 days).
@@ -370,6 +371,14 @@ export function parseAttendanceFile(
                   leaves: leaveTally,
                 };
 
+            const annotatedDaily = daily.length > 0 ? annotateDailyWithFlags(daily) : undefined;
+            const flagSummary = computeAttendanceFlagSummary({
+              present: computed.present,
+              absent: computed.absent,
+              leaves: computed.leaves,
+              daily: annotatedDaily,
+            });
+
             return {
               employeeCode: String(row[empCodeCol]).trim(),
               employeeName,
@@ -377,7 +386,11 @@ export function parseAttendanceFile(
               absent: computed.absent,
               leaves: computed.leaves,
               balance: Number(row[bCol] || 0),
-              daily: daily.length > 0 ? daily : undefined,
+              onTimeDays: flagSummary.onTimeDays,
+              lateYellowDays: flagSummary.lateYellowDays,
+              lateRedDays: flagSummary.lateRedDays,
+              wfhDays: flagSummary.wfhDays,
+              daily: annotatedDaily,
             };
           });
 

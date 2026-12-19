@@ -1968,6 +1968,506 @@ export async function sendOfferLetterEmail(params: {
   return { ...res, sentTo: to };
 }
 
+export interface AttendanceReportEmailFlaggedDay {
+  date: string;
+  formattedTime: string;
+  flag: "late_yellow" | "late_red";
+  lateMinutes: number;
+}
+
+export async function sendAttendanceReportEmail(params: {
+  employeeName: string;
+  employeeEmail: string;
+  employeeCode?: string;
+  designation?: string;
+  department?: string;
+  monthLabel: string;
+  present: number;
+  onTimeDays: number;
+  lateYellowDays: number;
+  lateRedDays: number;
+  wfhDays?: number;
+  leaves: number;
+  absent: number;
+  attendanceRate: number;
+  punctualityRate: number;
+  flaggedDays: AttendanceReportEmailFlaggedDay[];
+  pdfBytes?: Uint8Array;
+}): Promise<{ success: boolean; sentTo?: string; error?: string }> {
+  const rawEmpEmail = String(params.employeeEmail || "").trim().toLowerCase();
+  if (!rawEmpEmail || isPlaceholderEmail(rawEmpEmail)) {
+    return { success: false, error: "No valid registered email address." };
+  }
+
+  const portalLoginUrl = "https://hrdroxcare.vercel.app/login";
+  const safeName = escapeEmailHtml(params.employeeName);
+  const safeCode = escapeEmailHtml(params.employeeCode || "-");
+  const safeMonth = escapeEmailHtml(params.monthLabel);
+  const safeRole = escapeEmailHtml(
+    [params.designation, params.department].filter(Boolean).join(" • ") || "Staff Member"
+  );
+
+  const onTime = Math.max(0, Number(params.onTimeDays) || 0);
+  const yellow = Math.max(0, Number(params.lateYellowDays) || 0);
+  const red = Math.max(0, Number(params.lateRedDays) || 0);
+  const wfh = Math.max(0, Number(params.wfhDays) || 0);
+  const leaves = Math.max(0, Number(params.leaves) || 0);
+  const absent = Math.max(0, Number(params.absent) || 0);
+  const totalBar = onTime + yellow + red + wfh + leaves + absent;
+
+  const pct = (val: number) => (totalBar > 0 ? Math.max(0, Math.round((val / totalBar) * 100)) : 0);
+
+  const barSegments = [
+    { val: onTime, color: "#10B981", label: "On Time" },
+    { val: yellow, color: "#EAB308", label: ">10:30 AM" },
+    { val: red, color: "#EF4444", label: ">11:00 AM" },
+    { val: wfh, color: "#3B82F6", label: "WFH" },
+    { val: leaves, color: "#8B5CF6", label: "Leave" },
+    { val: absent, color: "#E11D48", label: "Absent" },
+  ].filter((s) => s.val > 0);
+
+  const barCellsHtml =
+    barSegments.length > 0
+      ? barSegments
+          .map(
+            (s) =>
+              `<td style="width:${pct(s.val)}%;background-color:${s.color};height:16px;font-size:0;line-height:0;">&nbsp;</td>`
+          )
+          .join("")
+      : `<td style="width:100%;background-color:#E2E8F0;height:16px;font-size:0;line-height:0;">&nbsp;</td>`;
+
+  const legendHtml = [
+    { val: onTime, color: "#10B981", label: "On Time" },
+    { val: yellow, color: "#EAB308", label: "After 10:30" },
+    { val: red, color: "#EF4444", label: "After 11:00" },
+    { val: wfh, color: "#3B82F6", label: "WFH" },
+    { val: leaves, color: "#8B5CF6", label: "Leave" },
+    { val: absent, color: "#E11D48", label: "Absent" },
+  ]
+    .map(
+      (s) =>
+        `<span style="display:inline-block;margin:0 12px 6px 0;font-size:11px;color:#374151;white-space:nowrap;"><span style="display:inline-block;width:9px;height:9px;border-radius:3px;background-color:${s.color};margin-right:5px;vertical-align:middle;"></span><strong>${s.label}:</strong> ${s.val} (${pct(s.val)}%)</span>`
+    )
+    .join("");
+
+  const flaggedRowsHtml =
+    params.flaggedDays.length > 0
+      ? params.flaggedDays
+          .slice(0, 20)
+          .map((d) => {
+            const isRed = d.flag === "late_red";
+            const rowBg = isRed ? "#FEF2F2" : "#FEFCE8";
+            const badgeBg = isRed ? "#EF4444" : "#EAB308";
+            const badgeTxt = isRed ? "#FFFFFF" : "#121214";
+            const badgeLabel = isRed ? "RED • AFTER 11:00 AM" : "YELLOW • AFTER 10:30 AM";
+            const delayTxt =
+              d.lateMinutes >= 60
+                ? `+${Math.floor(d.lateMinutes / 60)}h ${d.lateMinutes % 60}m`
+                : `+${d.lateMinutes}m`;
+            return `
+              <tr style="background-color:${rowBg};">
+                <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;font-weight:700;color:#111827;font-size:12px;">${escapeEmailHtml(d.date)}</td>
+                <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;font-family:monospace;font-weight:700;color:${isRed ? "#991B1B" : "#854D0E"};font-size:12px;">${escapeEmailHtml(d.formattedTime)}</td>
+                <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;font-size:11px;">
+                  <span style="display:inline-block;padding:2px 8px;border-radius:999px;background-color:${badgeBg};color:${badgeTxt};font-weight:800;font-size:10px;">${badgeLabel}</span>
+                </td>
+                <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;text-align:right;font-weight:700;color:${isRed ? "#991B1B" : "#854D0E"};font-size:12px;">${delayTxt}</td>
+              </tr>`;
+          })
+          .join("")
+      : "";
+
+  const flaggedSectionHtml =
+    params.flaggedDays.length > 0
+      ? `
+        <div style="margin-top:20px;">
+          <div style="font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:0.4px;color:#121214;margin-bottom:8px;">
+            Late Arrival Flags (${params.flaggedDays.length} day${params.flaggedDays.length > 1 ? "s" : ""})
+          </div>
+          <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:10px;overflow:hidden;border-collapse:collapse;">
+            <thead>
+              <tr style="background-color:#121214;color:#FFFFFF;font-size:11px;text-transform:uppercase;">
+                <th align="left" style="padding:8px 10px;">Date</th>
+                <th align="left" style="padding:8px 10px;">Punch-In</th>
+                <th align="left" style="padding:8px 10px;">Flag</th>
+                <th align="right" style="padding:8px 10px;">Delay</th>
+              </tr>
+            </thead>
+            <tbody>${flaggedRowsHtml}</tbody>
+          </table>
+          ${
+            params.flaggedDays.length > 20
+              ? `<div style="font-size:11px;color:#6B7280;margin-top:6px;">Showing first 20 late days — view the attached PDF for the full daily attendance log.</div>`
+              : ""
+          }
+        </div>`
+      : `
+        <div style="margin-top:18px;background-color:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:12px 16px;font-size:12.5px;color:#065F46;font-weight:600;">
+          ✓ Great punctuality! No late arrivals after 10:30 AM recorded for ${safeMonth}.
+        </div>`;
+
+  const badgeText = red > 0 ? "LATE FLAG ALERT" : yellow > 0 ? "ATTENDANCE NOTICE" : "ATTENDANCE REPORT";
+  const badgeBg = red > 0 ? "#EF4444" : yellow > 0 ? "#EAB308" : "#10B981";
+
+  const html = buildBrandedEmailShell({
+    headerSubtitle: `Monthly Attendance Report • ${safeMonth}`,
+    badgeText,
+    badgeBg,
+    accentBorderColor: "#FF5800",
+    bodyHtml: `
+      <tr>
+        <td style="padding:26px 28px;">
+          <h2 style="margin:0 0 6px 0;font-size:20px;color:#121214;">Hello ${safeName},</h2>
+          <p style="margin:0 0 16px 0;font-size:13.5px;line-height:1.6;color:#374151;">
+            Your official attendance sheet for <strong>${safeMonth}</strong> has been uploaded and processed.
+            ${safeRole} &bull; Emp Code: <strong style="font-family:monospace;">${safeCode}</strong>.
+          </p>
+
+          <!-- KPI Cards -->
+          <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:18px;border-collapse:separate;border-spacing:6px 0;">
+            <tr>
+              <td width="16.6%" align="center" style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#065F46;text-transform:uppercase;">Present</div>
+                <div style="font-size:18px;font-weight:900;color:#065F46;margin-top:2px;">${params.present}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#166534;text-transform:uppercase;">On Time</div>
+                <div style="font-size:18px;font-weight:900;color:#166534;margin-top:2px;">${onTime}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#FEFCE8;border:1px solid #FDE047;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#854D0E;text-transform:uppercase;">&gt;10:30</div>
+                <div style="font-size:18px;font-weight:900;color:#854D0E;margin-top:2px;">${yellow}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#FEF2F2;border:1px solid #FECACA;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#991B1B;text-transform:uppercase;">&gt;11:00</div>
+                <div style="font-size:18px;font-weight:900;color:#991B1B;margin-top:2px;">${red}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#F5F3FF;border:1px solid #DDD6FE;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#5B21B6;text-transform:uppercase;">Leaves</div>
+                <div style="font-size:18px;font-weight:900;color:#5B21B6;margin-top:2px;">${leaves}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#FFF1F2;border:1px solid #FECDD3;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#BE123C;text-transform:uppercase;">Absent</div>
+                <div style="font-size:18px;font-weight:900;color:#BE123C;margin-top:2px;">${absent}</div>
+              </td>
+            </tr>
+          </table>
+
+          <!-- Color-Coded Visual Attendance Bar -->
+          <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;padding:14px 16px;">
+            <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:8px;">
+              <tr>
+                <td style="font-size:11px;font-weight:800;text-transform:uppercase;color:#121214;">Attendance Distribution Bar</td>
+                <td align="right" style="font-size:11px;font-weight:700;color:#FF5800;">Attendance: ${params.attendanceRate}% &bull; Punctuality: ${params.punctualityRate}%</td>
+              </tr>
+            </table>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-radius:8px;overflow:hidden;border-collapse:collapse;">
+              <tr>${barCellsHtml}</tr>
+            </table>
+            <div style="margin-top:10px;line-height:1.5;">${legendHtml}</div>
+          </div>
+
+          ${flaggedSectionHtml}
+
+          <!-- Portal Login CTA -->
+          <div style="text-align:center;margin-top:24px;">
+            <a href="${portalLoginUrl}" style="display:inline-block;background-color:#FF5800;color:#FFFFFF;text-decoration:none;font-size:13.5px;font-weight:800;padding:13px 28px;border-radius:12px;">
+              Open Droxcare — HR Management Portal &rarr;
+            </a>
+            <div style="font-size:11px;color:#6B7280;margin-top:8px;">
+              Portal Link: <a href="${portalLoginUrl}" style="color:#FF5800;font-weight:600;text-decoration:none;">${portalLoginUrl}</a>
+            </div>
+          </div>
+        </td>
+      </tr>`,
+    footerSubnote: `Detailed daily attendance report PDF attached • ${portalLoginUrl}`,
+  });
+
+  const safeSlug = (params.employeeName || "Employee").replace(/[^a-z0-9_-]+/gi, "_");
+  const safeMonthSlug = (params.monthLabel || "Month").replace(/[^a-z0-9_-]+/gi, "_");
+  const extraAttachments: MailAttachment[] = params.pdfBytes
+    ? [
+        {
+          filename: `Attendance_Report_${safeSlug}_${safeMonthSlug}.pdf`,
+          content: Buffer.from(params.pdfBytes),
+          contentType: "application/pdf",
+        },
+      ]
+    : [];
+
+  const textSummary = [
+    `Droxcare — HR Management Portal | Attendance Report (${params.monthLabel})`,
+    `Employee: ${params.employeeName} (${params.employeeCode || "-"})`,
+    `Present: ${params.present} | On Time: ${onTime} | Late (>10:30 Yellow): ${yellow} | Very Late (>11:00 Red): ${red} | Leaves: ${leaves} | Absent: ${absent}`,
+    `Attendance: ${params.attendanceRate}% | Punctuality: ${params.punctualityRate}%`,
+    params.flaggedDays.length > 0
+      ? `\nFlagged Late Arrivals:\n${params.flaggedDays.map((d) => `- ${d.date}: ${d.formattedTime} (${d.flag === "late_red" ? "RED >11:00" : "YELLOW >10:30"}, +${d.lateMinutes}m)`).join("\n")}`
+      : "\nNo late arrivals after 10:30 AM recorded.",
+    `\nLogin to view full details: ${portalLoginUrl}`,
+  ].join("\n");
+
+  const res = await deliverBrandedMail({
+    to: rawEmpEmail,
+    subject: `HRIS Portal — Attendance Report (${params.monthLabel})${red > 0 ? ` [${red} Red Flag]` : yellow > 0 ? ` [${yellow} Late Flag]` : ""}`,
+    text: textSummary,
+    html,
+    extraAttachments,
+    logLabel: `Attendance report (${params.employeeName} - ${params.monthLabel})`,
+  });
+
+  return { ...res, sentTo: rawEmpEmail };
+}
+
+export interface AttendanceReportEmailFlaggedDay {
+  date: string;
+  formattedTime: string;
+  flag: "late_yellow" | "late_red";
+  lateMinutes: number;
+}
+
+export async function sendAttendanceReportEmail(params: {
+  employeeName: string;
+  employeeEmail: string;
+  employeeCode?: string;
+  designation?: string;
+  department?: string;
+  monthLabel: string;
+  present: number;
+  onTimeDays: number;
+  lateYellowDays: number;
+  lateRedDays: number;
+  wfhDays?: number;
+  leaves: number;
+  absent: number;
+  attendanceRate: number;
+  punctualityRate: number;
+  flaggedDays: AttendanceReportEmailFlaggedDay[];
+  pdfBytes?: Uint8Array;
+}): Promise<{ success: boolean; sentTo?: string; error?: string }> {
+  const rawEmpEmail = String(params.employeeEmail || "").trim().toLowerCase();
+  if (!rawEmpEmail || isPlaceholderEmail(rawEmpEmail)) {
+    return { success: false, error: "No valid registered email address." };
+  }
+
+  const portalLoginUrl = "https://hrdroxcare.vercel.app/login";
+  const safeName = escapeEmailHtml(params.employeeName);
+  const safeCode = escapeEmailHtml(params.employeeCode || "-");
+  const safeMonth = escapeEmailHtml(params.monthLabel);
+  const safeRole = escapeEmailHtml(
+    [params.designation, params.department].filter(Boolean).join(" • ") || "Staff Member"
+  );
+
+  const onTime = Math.max(0, Number(params.onTimeDays) || 0);
+  const yellow = Math.max(0, Number(params.lateYellowDays) || 0);
+  const red = Math.max(0, Number(params.lateRedDays) || 0);
+  const wfh = Math.max(0, Number(params.wfhDays) || 0);
+  const leaves = Math.max(0, Number(params.leaves) || 0);
+  const absent = Math.max(0, Number(params.absent) || 0);
+  const totalBar = onTime + yellow + red + wfh + leaves + absent;
+
+  const pct = (val: number) => (totalBar > 0 ? Math.max(0, Math.round((val / totalBar) * 100)) : 0);
+
+  const barSegments = [
+    { val: onTime, color: "#10B981", label: "On Time" },
+    { val: yellow, color: "#EAB308", label: ">10:30 AM" },
+    { val: red, color: "#EF4444", label: ">11:00 AM" },
+    { val: wfh, color: "#3B82F6", label: "WFH" },
+    { val: leaves, color: "#8B5CF6", label: "Leave" },
+    { val: absent, color: "#E11D48", label: "Absent" },
+  ].filter((s) => s.val > 0);
+
+  const barCellsHtml =
+    barSegments.length > 0
+      ? barSegments
+          .map(
+            (s) =>
+              `<td style="width:${pct(s.val)}%;background-color:${s.color};height:16px;font-size:0;line-height:0;">&nbsp;</td>`
+          )
+          .join("")
+      : `<td style="width:100%;background-color:#E2E8F0;height:16px;font-size:0;line-height:0;">&nbsp;</td>`;
+
+  const legendHtml = [
+    { val: onTime, color: "#10B981", label: "On Time" },
+    { val: yellow, color: "#EAB308", label: "After 10:30" },
+    { val: red, color: "#EF4444", label: "After 11:00" },
+    { val: wfh, color: "#3B82F6", label: "WFH" },
+    { val: leaves, color: "#8B5CF6", label: "Leave" },
+    { val: absent, color: "#E11D48", label: "Absent" },
+  ]
+    .map(
+      (s) =>
+        `<span style="display:inline-block;margin:0 12px 6px 0;font-size:11px;color:#374151;white-space:nowrap;"><span style="display:inline-block;width:9px;height:9px;border-radius:3px;background-color:${s.color};margin-right:5px;vertical-align:middle;"></span><strong>${s.label}:</strong> ${s.val} (${pct(s.val)}%)</span>`
+    )
+    .join("");
+
+  const flaggedRowsHtml =
+    params.flaggedDays.length > 0
+      ? params.flaggedDays
+          .slice(0, 20)
+          .map((d) => {
+            const isRed = d.flag === "late_red";
+            const rowBg = isRed ? "#FEF2F2" : "#FEFCE8";
+            const badgeBg = isRed ? "#EF4444" : "#EAB308";
+            const badgeTxt = isRed ? "#FFFFFF" : "#121214";
+            const badgeLabel = isRed ? "RED • AFTER 11:00 AM" : "YELLOW • AFTER 10:30 AM";
+            const delayTxt =
+              d.lateMinutes >= 60
+                ? `+${Math.floor(d.lateMinutes / 60)}h ${d.lateMinutes % 60}m`
+                : `+${d.lateMinutes}m`;
+            return `
+              <tr style="background-color:${rowBg};">
+                <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;font-weight:700;color:#111827;font-size:12px;">${escapeEmailHtml(d.date)}</td>
+                <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;font-family:monospace;font-weight:700;color:${isRed ? "#991B1B" : "#854D0E"};font-size:12px;">${escapeEmailHtml(d.formattedTime)}</td>
+                <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;font-size:11px;">
+                  <span style="display:inline-block;padding:2px 8px;border-radius:999px;background-color:${badgeBg};color:${badgeTxt};font-weight:800;font-size:10px;">${badgeLabel}</span>
+                </td>
+                <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;text-align:right;font-weight:700;color:${isRed ? "#991B1B" : "#854D0E"};font-size:12px;">${delayTxt}</td>
+              </tr>`;
+          })
+          .join("")
+      : "";
+
+  const flaggedSectionHtml =
+    params.flaggedDays.length > 0
+      ? `
+        <div style="margin-top:20px;">
+          <div style="font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:0.4px;color:#121214;margin-bottom:8px;">
+            Late Arrival Flags (${params.flaggedDays.length} day${params.flaggedDays.length > 1 ? "s" : ""})
+          </div>
+          <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:10px;overflow:hidden;border-collapse:collapse;">
+            <thead>
+              <tr style="background-color:#121214;color:#FFFFFF;font-size:11px;text-transform:uppercase;">
+                <th align="left" style="padding:8px 10px;">Date</th>
+                <th align="left" style="padding:8px 10px;">Punch-In</th>
+                <th align="left" style="padding:8px 10px;">Flag</th>
+                <th align="right" style="padding:8px 10px;">Delay</th>
+              </tr>
+            </thead>
+            <tbody>${flaggedRowsHtml}</tbody>
+          </table>
+          ${
+            params.flaggedDays.length > 20
+              ? `<div style="font-size:11px;color:#6B7280;margin-top:6px;">Showing first 20 late days — view the attached PDF for the full daily attendance log.</div>`
+              : ""
+          }
+        </div>`
+      : `
+        <div style="margin-top:18px;background-color:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:12px 16px;font-size:12.5px;color:#065F46;font-weight:600;">
+          ✓ Great punctuality! No late arrivals after 10:30 AM recorded for ${safeMonth}.
+        </div>`;
+
+  const badgeText = red > 0 ? "LATE FLAG ALERT" : yellow > 0 ? "ATTENDANCE NOTICE" : "ATTENDANCE REPORT";
+  const badgeBg = red > 0 ? "#EF4444" : yellow > 0 ? "#EAB308" : "#10B981";
+
+  const html = buildBrandedEmailShell({
+    headerSubtitle: `Monthly Attendance Report • ${safeMonth}`,
+    badgeText,
+    badgeBg,
+    accentBorderColor: "#FF5800",
+    bodyHtml: `
+      <tr>
+        <td style="padding:26px 28px;">
+          <h2 style="margin:0 0 6px 0;font-size:20px;color:#121214;">Hello ${safeName},</h2>
+          <p style="margin:0 0 16px 0;font-size:13.5px;line-height:1.6;color:#374151;">
+            Your official attendance sheet for <strong>${safeMonth}</strong> has been uploaded and processed.
+            ${safeRole} &bull; Emp Code: <strong style="font-family:monospace;">${safeCode}</strong>.
+          </p>
+
+          <!-- KPI Cards -->
+          <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:18px;border-collapse:separate;border-spacing:6px 0;">
+            <tr>
+              <td width="16.6%" align="center" style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#065F46;text-transform:uppercase;">Present</div>
+                <div style="font-size:18px;font-weight:900;color:#065F46;margin-top:2px;">${params.present}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#166534;text-transform:uppercase;">On Time</div>
+                <div style="font-size:18px;font-weight:900;color:#166534;margin-top:2px;">${onTime}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#FEFCE8;border:1px solid #FDE047;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#854D0E;text-transform:uppercase;">&gt;10:30</div>
+                <div style="font-size:18px;font-weight:900;color:#854D0E;margin-top:2px;">${yellow}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#FEF2F2;border:1px solid #FECACA;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#991B1B;text-transform:uppercase;">&gt;11:00</div>
+                <div style="font-size:18px;font-weight:900;color:#991B1B;margin-top:2px;">${red}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#F5F3FF;border:1px solid #DDD6FE;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#5B21B6;text-transform:uppercase;">Leaves</div>
+                <div style="font-size:18px;font-weight:900;color:#5B21B6;margin-top:2px;">${leaves}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#FFF1F2;border:1px solid #FECDD3;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#BE123C;text-transform:uppercase;">Absent</div>
+                <div style="font-size:18px;font-weight:900;color:#BE123C;margin-top:2px;">${absent}</div>
+              </td>
+            </tr>
+          </table>
+
+          <!-- Color-Coded Visual Attendance Bar -->
+          <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;padding:14px 16px;">
+            <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:8px;">
+              <tr>
+                <td style="font-size:11px;font-weight:800;text-transform:uppercase;color:#121214;">Attendance Distribution Bar</td>
+                <td align="right" style="font-size:11px;font-weight:700;color:#FF5800;">Attendance: ${params.attendanceRate}% &bull; Punctuality: ${params.punctualityRate}%</td>
+              </tr>
+            </table>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-radius:8px;overflow:hidden;border-collapse:collapse;">
+              <tr>${barCellsHtml}</tr>
+            </table>
+            <div style="margin-top:10px;line-height:1.5;">${legendHtml}</div>
+          </div>
+
+          ${flaggedSectionHtml}
+
+          <!-- Portal Login CTA -->
+          <div style="text-align:center;margin-top:24px;">
+            <a href="${portalLoginUrl}" style="display:inline-block;background-color:#FF5800;color:#FFFFFF;text-decoration:none;font-size:13.5px;font-weight:800;padding:13px 28px;border-radius:12px;">
+              Open Droxcare — HR Management Portal &rarr;
+            </a>
+            <div style="font-size:11px;color:#6B7280;margin-top:8px;">
+              Portal Link: <a href="${portalLoginUrl}" style="color:#FF5800;font-weight:600;text-decoration:none;">${portalLoginUrl}</a>
+            </div>
+          </div>
+        </td>
+      </tr>`,
+    footerSubnote: `Detailed daily attendance report PDF attached • ${portalLoginUrl}`,
+  });
+
+  const safeSlug = (params.employeeName || "Employee").replace(/[^a-z0-9_-]+/gi, "_");
+  const safeMonthSlug = (params.monthLabel || "Month").replace(/[^a-z0-9_-]+/gi, "_");
+  const extraAttachments: MailAttachment[] = params.pdfBytes
+    ? [
+        {
+          filename: `Attendance_Report_${safeSlug}_${safeMonthSlug}.pdf`,
+          content: Buffer.from(params.pdfBytes),
+          contentType: "application/pdf",
+        },
+      ]
+    : [];
+
+  const textSummary = [
+    `Droxcare — HR Management Portal | Attendance Report (${params.monthLabel})`,
+    `Employee: ${params.employeeName} (${params.employeeCode || "-"})`,
+    `Present: ${params.present} | On Time: ${onTime} | Late (>10:30 Yellow): ${yellow} | Very Late (>11:00 Red): ${red} | Leaves: ${leaves} | Absent: ${absent}`,
+    `Attendance: ${params.attendanceRate}% | Punctuality: ${params.punctualityRate}%`,
+    params.flaggedDays.length > 0
+      ? `\nFlagged Late Arrivals:\n${params.flaggedDays.map((d) => `- ${d.date}: ${d.formattedTime} (${d.flag === "late_red" ? "RED >11:00" : "YELLOW >10:30"}, +${d.lateMinutes}m)`).join("\n")}`
+      : "\nNo late arrivals after 10:30 AM recorded.",
+    `\nLogin to view full details: ${portalLoginUrl}`,
+  ].join("\n");
+
+  const res = await deliverBrandedMail({
+    to: rawEmpEmail,
+    subject: `HRIS Portal — Attendance Report (${params.monthLabel})${red > 0 ? ` [${red} Red Flag]` : yellow > 0 ? ` [${yellow} Late Flag]` : ""}`,
+    text: textSummary,
+    html,
+    extraAttachments,
+    logLabel: `Attendance report (${params.employeeName} - ${params.monthLabel})`,
+  });
+
+  return { ...res, sentTo: rawEmpEmail };
+}
+
 export async function sendSignedOfferConfirmationEmail(params: {
   employeeName: string;
   employeeEmail: string;
@@ -2192,4 +2692,254 @@ export async function sendWarningLetterEmail(params: {
   });
 
   return { ...res, sentTo: to };
+}
+
+export interface AttendanceReportEmailFlaggedDay {
+  date: string;
+  formattedTime: string;
+  flag: "late_yellow" | "late_red";
+  lateMinutes: number;
+}
+
+export async function sendAttendanceReportEmail(params: {
+  employeeName: string;
+  employeeEmail: string;
+  employeeCode?: string;
+  designation?: string;
+  department?: string;
+  monthLabel: string;
+  present: number;
+  onTimeDays: number;
+  lateYellowDays: number;
+  lateRedDays: number;
+  wfhDays?: number;
+  leaves: number;
+  absent: number;
+  attendanceRate: number;
+  punctualityRate: number;
+  flaggedDays: AttendanceReportEmailFlaggedDay[];
+  pdfBytes?: Uint8Array;
+}): Promise<{ success: boolean; sentTo?: string; error?: string }> {
+  const rawEmpEmail = String(params.employeeEmail || "").trim().toLowerCase();
+  if (!rawEmpEmail || isPlaceholderEmail(rawEmpEmail)) {
+    return { success: false, error: "No valid registered email address." };
+  }
+
+  const portalLoginUrl = "https://hrdroxcare.vercel.app/login";
+  const safeName = escapeEmailHtml(params.employeeName);
+  const safeCode = escapeEmailHtml(params.employeeCode || "-");
+  const safeMonth = escapeEmailHtml(params.monthLabel);
+  const safeRole = escapeEmailHtml(
+    [params.designation, params.department].filter(Boolean).join(" • ") || "Staff Member"
+  );
+
+  const onTime = Math.max(0, Number(params.onTimeDays) || 0);
+  const yellow = Math.max(0, Number(params.lateYellowDays) || 0);
+  const red = Math.max(0, Number(params.lateRedDays) || 0);
+  const wfh = Math.max(0, Number(params.wfhDays) || 0);
+  const leaves = Math.max(0, Number(params.leaves) || 0);
+  const absent = Math.max(0, Number(params.absent) || 0);
+  const totalBar = onTime + yellow + red + wfh + leaves + absent;
+
+  const pct = (val: number) => (totalBar > 0 ? Math.max(0, Math.round((val / totalBar) * 100)) : 0);
+
+  const barSegments = [
+    { val: onTime, color: "#10B981", label: "On Time" },
+    { val: yellow, color: "#EAB308", label: ">10:30 AM" },
+    { val: red, color: "#EF4444", label: ">11:00 AM" },
+    { val: wfh, color: "#3B82F6", label: "WFH" },
+    { val: leaves, color: "#8B5CF6", label: "Leave" },
+    { val: absent, color: "#E11D48", label: "Absent" },
+  ].filter((s) => s.val > 0);
+
+  const barCellsHtml =
+    barSegments.length > 0
+      ? barSegments
+          .map(
+            (s) =>
+              `<td style="width:${pct(s.val)}%;background-color:${s.color};height:16px;font-size:0;line-height:0;">&nbsp;</td>`
+          )
+          .join("")
+      : `<td style="width:100%;background-color:#E2E8F0;height:16px;font-size:0;line-height:0;">&nbsp;</td>`;
+
+  const legendHtml = [
+    { val: onTime, color: "#10B981", label: "On Time" },
+    { val: yellow, color: "#EAB308", label: "After 10:30" },
+    { val: red, color: "#EF4444", label: "After 11:00" },
+    { val: wfh, color: "#3B82F6", label: "WFH" },
+    { val: leaves, color: "#8B5CF6", label: "Leave" },
+    { val: absent, color: "#E11D48", label: "Absent" },
+  ]
+    .map(
+      (s) =>
+        `<span style="display:inline-block;margin:0 12px 6px 0;font-size:11px;color:#374151;white-space:nowrap;"><span style="display:inline-block;width:9px;height:9px;border-radius:3px;background-color:${s.color};margin-right:5px;vertical-align:middle;"></span><strong>${s.label}:</strong> ${s.val} (${pct(s.val)}%)</span>`
+    )
+    .join("");
+
+  const flaggedRowsHtml =
+    params.flaggedDays.length > 0
+      ? params.flaggedDays
+          .slice(0, 20)
+          .map((d) => {
+            const isRed = d.flag === "late_red";
+            const rowBg = isRed ? "#FEF2F2" : "#FEFCE8";
+            const badgeBg = isRed ? "#EF4444" : "#EAB308";
+            const badgeTxt = isRed ? "#FFFFFF" : "#121214";
+            const badgeLabel = isRed ? "RED • AFTER 11:00 AM" : "YELLOW • AFTER 10:30 AM";
+            const delayTxt =
+              d.lateMinutes >= 60
+                ? `+${Math.floor(d.lateMinutes / 60)}h ${d.lateMinutes % 60}m`
+                : `+${d.lateMinutes}m`;
+            return `
+              <tr style="background-color:${rowBg};">
+                <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;font-weight:700;color:#111827;font-size:12px;">${escapeEmailHtml(d.date)}</td>
+                <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;font-family:monospace;font-weight:700;color:${isRed ? "#991B1B" : "#854D0E"};font-size:12px;">${escapeEmailHtml(d.formattedTime)}</td>
+                <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;font-size:11px;">
+                  <span style="display:inline-block;padding:2px 8px;border-radius:999px;background-color:${badgeBg};color:${badgeTxt};font-weight:800;font-size:10px;">${badgeLabel}</span>
+                </td>
+                <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;text-align:right;font-weight:700;color:${isRed ? "#991B1B" : "#854D0E"};font-size:12px;">${delayTxt}</td>
+              </tr>`;
+          })
+          .join("")
+      : "";
+
+  const flaggedSectionHtml =
+    params.flaggedDays.length > 0
+      ? `
+        <div style="margin-top:20px;">
+          <div style="font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:0.4px;color:#121214;margin-bottom:8px;">
+            Late Arrival Flags (${params.flaggedDays.length} day${params.flaggedDays.length > 1 ? "s" : ""})
+          </div>
+          <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:10px;overflow:hidden;border-collapse:collapse;">
+            <thead>
+              <tr style="background-color:#121214;color:#FFFFFF;font-size:11px;text-transform:uppercase;">
+                <th align="left" style="padding:8px 10px;">Date</th>
+                <th align="left" style="padding:8px 10px;">Punch-In</th>
+                <th align="left" style="padding:8px 10px;">Flag</th>
+                <th align="right" style="padding:8px 10px;">Delay</th>
+              </tr>
+            </thead>
+            <tbody>${flaggedRowsHtml}</tbody>
+          </table>
+          ${
+            params.flaggedDays.length > 20
+              ? `<div style="font-size:11px;color:#6B7280;margin-top:6px;">Showing first 20 late days — view the attached PDF for the full daily attendance log.</div>`
+              : ""
+          }
+        </div>`
+      : `
+        <div style="margin-top:18px;background-color:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:12px 16px;font-size:12.5px;color:#065F46;font-weight:600;">
+          ✓ Great punctuality! No late arrivals after 10:30 AM recorded for ${safeMonth}.
+        </div>`;
+
+  const badgeText = red > 0 ? "LATE FLAG ALERT" : yellow > 0 ? "ATTENDANCE NOTICE" : "ATTENDANCE REPORT";
+  const badgeBg = red > 0 ? "#EF4444" : yellow > 0 ? "#EAB308" : "#10B981";
+
+  const html = buildBrandedEmailShell({
+    headerSubtitle: `Monthly Attendance Report • ${safeMonth}`,
+    badgeText,
+    badgeBg,
+    accentBorderColor: "#FF5800",
+    bodyHtml: `
+      <tr>
+        <td style="padding:26px 28px;">
+          <h2 style="margin:0 0 6px 0;font-size:20px;color:#121214;">Hello ${safeName},</h2>
+          <p style="margin:0 0 16px 0;font-size:13.5px;line-height:1.6;color:#374151;">
+            Your official attendance sheet for <strong>${safeMonth}</strong> has been uploaded and processed.
+            ${safeRole} &bull; Emp Code: <strong style="font-family:monospace;">${safeCode}</strong>.
+          </p>
+
+          <!-- KPI Cards -->
+          <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:18px;border-collapse:separate;border-spacing:6px 0;">
+            <tr>
+              <td width="16.6%" align="center" style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#065F46;text-transform:uppercase;">Present</div>
+                <div style="font-size:18px;font-weight:900;color:#065F46;margin-top:2px;">${params.present}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#166534;text-transform:uppercase;">On Time</div>
+                <div style="font-size:18px;font-weight:900;color:#166534;margin-top:2px;">${onTime}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#FEFCE8;border:1px solid #FDE047;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#854D0E;text-transform:uppercase;">&gt;10:30</div>
+                <div style="font-size:18px;font-weight:900;color:#854D0E;margin-top:2px;">${yellow}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#FEF2F2;border:1px solid #FECACA;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#991B1B;text-transform:uppercase;">&gt;11:00</div>
+                <div style="font-size:18px;font-weight:900;color:#991B1B;margin-top:2px;">${red}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#F5F3FF;border:1px solid #DDD6FE;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#5B21B6;text-transform:uppercase;">Leaves</div>
+                <div style="font-size:18px;font-weight:900;color:#5B21B6;margin-top:2px;">${leaves}</div>
+              </td>
+              <td width="16.6%" align="center" style="background:#FFF1F2;border:1px solid #FECDD3;border-radius:10px;padding:10px 4px;">
+                <div style="font-size:9px;font-weight:800;color:#BE123C;text-transform:uppercase;">Absent</div>
+                <div style="font-size:18px;font-weight:900;color:#BE123C;margin-top:2px;">${absent}</div>
+              </td>
+            </tr>
+          </table>
+
+          <!-- Color-Coded Visual Attendance Bar -->
+          <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;padding:14px 16px;">
+            <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:8px;">
+              <tr>
+                <td style="font-size:11px;font-weight:800;text-transform:uppercase;color:#121214;">Attendance Distribution Bar</td>
+                <td align="right" style="font-size:11px;font-weight:700;color:#FF5800;">Attendance: ${params.attendanceRate}% &bull; Punctuality: ${params.punctualityRate}%</td>
+              </tr>
+            </table>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-radius:8px;overflow:hidden;border-collapse:collapse;">
+              <tr>${barCellsHtml}</tr>
+            </table>
+            <div style="margin-top:10px;line-height:1.5;">${legendHtml}</div>
+          </div>
+
+          ${flaggedSectionHtml}
+
+          <!-- Portal Login CTA -->
+          <div style="text-align:center;margin-top:24px;">
+            <a href="${portalLoginUrl}" style="display:inline-block;background-color:#FF5800;color:#FFFFFF;text-decoration:none;font-size:13.5px;font-weight:800;padding:13px 28px;border-radius:12px;">
+              Open Droxcare — HR Management Portal &rarr;
+            </a>
+            <div style="font-size:11px;color:#6B7280;margin-top:8px;">
+              Portal Link: <a href="${portalLoginUrl}" style="color:#FF5800;font-weight:600;text-decoration:none;">${portalLoginUrl}</a>
+            </div>
+          </div>
+        </td>
+      </tr>`,
+    footerSubnote: `Detailed daily attendance report PDF attached • ${portalLoginUrl}`,
+  });
+
+  const safeSlug = (params.employeeName || "Employee").replace(/[^a-z0-9_-]+/gi, "_");
+  const safeMonthSlug = (params.monthLabel || "Month").replace(/[^a-z0-9_-]+/gi, "_");
+  const extraAttachments: MailAttachment[] = params.pdfBytes
+    ? [
+        {
+          filename: `Attendance_Report_${safeSlug}_${safeMonthSlug}.pdf`,
+          content: Buffer.from(params.pdfBytes),
+          contentType: "application/pdf",
+        },
+      ]
+    : [];
+
+  const textSummary = [
+    `Droxcare — HR Management Portal | Attendance Report (${params.monthLabel})`,
+    `Employee: ${params.employeeName} (${params.employeeCode || "-"})`,
+    `Present: ${params.present} | On Time: ${onTime} | Late (>10:30 Yellow): ${yellow} | Very Late (>11:00 Red): ${red} | Leaves: ${leaves} | Absent: ${absent}`,
+    `Attendance: ${params.attendanceRate}% | Punctuality: ${params.punctualityRate}%`,
+    params.flaggedDays.length > 0
+      ? `\nFlagged Late Arrivals:\n${params.flaggedDays.map((d) => `- ${d.date}: ${d.formattedTime} (${d.flag === "late_red" ? "RED >11:00" : "YELLOW >10:30"}, +${d.lateMinutes}m)`).join("\n")}`
+      : "\nNo late arrivals after 10:30 AM recorded.",
+    `\nLogin to view full details: ${portalLoginUrl}`,
+  ].join("\n");
+
+  const res = await deliverBrandedMail({
+    to: rawEmpEmail,
+    subject: `HRIS Portal — Attendance Report (${params.monthLabel})${red > 0 ? ` [${red} Red Flag]` : yellow > 0 ? ` [${yellow} Late Flag]` : ""}`,
+    text: textSummary,
+    html,
+    extraAttachments,
+    logLabel: `Attendance report (${params.employeeName} - ${params.monthLabel})`,
+  });
+
+  return { ...res, sentTo: rawEmpEmail };
 }
