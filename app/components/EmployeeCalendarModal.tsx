@@ -19,7 +19,9 @@ interface EmployeeCalendarModalProps {
 
 function norm(v: string): string {
   const s = (v || "").trim().toLowerCase().replace(/\s+/g, " ");
-  return s === "vishal shau" ? "vishal sahu" : s;
+  if (s === "vishal shau") return "vishal sahu";
+  if (s === "dharam" || s === "dharam mehera") return "dharam mehra";
+  return s;
 }
 
 export default function EmployeeCalendarModal({

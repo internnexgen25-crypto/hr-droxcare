@@ -12,7 +12,14 @@ export type DailyLikeEntry = {
 export function normalizeAttendanceName(value: string): string {
   const norm = (value || "").trim().toLowerCase().replace(/\s+/g, " ");
   if (norm === "vishal shau") return "vishal sahu";
+  if (norm === "dharam" || norm === "dharam mehera") return "dharam mehra";
   return norm;
+}
+
+export function resolveCanonicalDisplayName(value: string): string {
+  const norm = normalizeAttendanceName(value);
+  if (norm === "dharam mehra") return "DHARAM MEHRA";
+  return String(value || "").trim();
 }
 
 export function roundHalf(value: number): number {
@@ -204,9 +211,13 @@ export function mergeNormalizedAttendanceRecords<
     if (!existing) {
       map.set(key, {
         ...rec,
+        employeeName: resolveCanonicalDisplayName(rec.employeeName),
         ...(Array.isArray(rec.daily) ? { daily: [...rec.daily] } : {}),
       });
     } else {
+      existing.employeeName = resolveCanonicalDisplayName(
+        existing.employeeName.length >= rec.employeeName.length ? existing.employeeName : rec.employeeName
+      );
       const hasExistingDaily = Array.isArray(existing.daily) && existing.daily.length > 0;
       const hasNewDaily = Array.isArray(rec.daily) && rec.daily.length > 0;
 

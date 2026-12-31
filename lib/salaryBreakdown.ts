@@ -83,6 +83,7 @@ export const HARDCODED_SALARY_CONFIG: Record<string, MasterSalaryConfig> = {
 export function normalizeSalaryName(value: string): string {
   const norm = (value || "").trim().toLowerCase().replace(/\s+/g, " ");
   if (norm === "vishal shau") return "vishal sahu";
+  if (norm === "dharam" || norm === "dharam mehera") return "dharam mehra";
   return norm;
 }
 

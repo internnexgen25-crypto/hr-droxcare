@@ -1719,6 +1719,42 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected /api/health keep-alive, 5 PM catch-up service & GitHub Actions keep-alive workflow"
   );
   console.log("[PASS] 5:00 PM IST holiday reminder window, New Year's Day & keep-alive catch-up tests");
+
+  // 39. Dharam / Dharam Mehera / Dharam Mehra alias normalization & attendance merge tests
+  const attCountMod = loadTsModule("lib/attendanceCount.ts");
+  const leaveCalcMod = loadTsModule("lib/leaveCalculation.ts");
+  const salBreakdownMod = loadTsModule("lib/salaryBreakdown.ts");
+  assert.strictEqual(attCountMod.normalizeAttendanceName("Dharam"), "dharam mehra");
+  assert.strictEqual(attCountMod.normalizeAttendanceName("Dharam Mehera"), "dharam mehra");
+  assert.strictEqual(leaveCalcMod.normalizeName("Dharam"), "dharam mehra");
+  assert.strictEqual(salBreakdownMod.normalizeSalaryName("Dharam Mehera"), "dharam mehra");
+  const mergedDharam = attCountMod.mergeNormalizedAttendanceRecords(
+    [
+      {
+        employeeCode: "6",
+        employeeName: "Dharam",
+        present: 18,
+        absent: 12,
+        leaves: 0,
+        daily: [
+          { date: "2026-11-01", time: "", status: "holiday" },
+          { date: "2026-11-02", time: "10:10", status: "present" },
+        ],
+      },
+      {
+        employeeCode: "—",
+        employeeName: "DHARAM MEHRA",
+        present: 30,
+        absent: 0,
+        leaves: 0,
+      },
+    ],
+    "Nov 2026"
+  );
+  assert.strictEqual(mergedDharam.length, 1);
+  assert.strictEqual(mergedDharam[0].employeeCode, "6");
+  assert.strictEqual(mergedDharam[0].employeeName, "DHARAM MEHRA");
+  console.log("[PASS] Dharam / Dharam Mehera -> DHARAM MEHRA alias merge tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

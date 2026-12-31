@@ -100,6 +100,8 @@ const KNOWN_EXISTING_STAFF = new Set([
   "vaishali vemdala",
   "anaya dhuri",
   "anaya anand dhuri",
+  "dharam",
+  "dharam mehera",
   "dharam mehra",
   "kunal poojari",
   "pandurang",

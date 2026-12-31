@@ -3,7 +3,7 @@ import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import { getCollection, getDoc, updateDoc, deleteDoc } from "@/lib/localdb";
 import { isPredefinedBankHoliday } from "@/lib/bankHolidays";
-import { computeCountsFromDaily, normalizeAttendanceName } from "@/lib/attendanceCount";
+import { computeCountsFromDaily, mergeNormalizedAttendanceRecords, normalizeAttendanceName } from "@/lib/attendanceCount";
 import { annotateDailyWithFlags, computeAttendanceFlagSummary } from "@/lib/attendanceFlags";
 import { createEmployeeMonthlyAttendancePdfBytes } from "@/lib/attendanceReportPdf";
 import { sendAttendanceReportEmail } from "@/lib/emailService";
@@ -109,8 +109,9 @@ function readDroxcareLogoBytes(): Uint8Array | null {
   return null;
 }
 
-function enrichRecordsWithLateFlags(records: AttRecord[]): AttRecord[] {
-  return records.map((rec) => {
+function enrichRecordsWithLateFlags(records: AttRecord[], monthLabel = ""): AttRecord[] {
+  const merged = mergeNormalizedAttendanceRecords(records, monthLabel);
+  return merged.map((rec) => {
     const annotatedDaily = Array.isArray(rec.daily) ? annotateDailyWithFlags(rec.daily) : undefined;
     const summary = computeAttendanceFlagSummary({
       present: Number(rec.present) || 0,
@@ -407,13 +408,23 @@ export async function GET(req: NextRequest) {
     const auth = await requireAuth(req);
     if (auth.error) return auth.error;
     const fresh = new URL(req.url).searchParams.get("fresh") === "1";
-    const docs = await getCollection("monthlyAttendance", undefined, fresh);
+    const docs = await getCollection<{ id: string; monthLabel?: string; records?: AttRecord[] }>(
+      "monthlyAttendance",
+      undefined,
+      fresh
+    );
     docs.sort((a, b) => {
-      const ta = new Date("01 " + String((a as Record<string, unknown>).monthLabel ?? ""));
-      const tb = new Date("01 " + String((b as Record<string, unknown>).monthLabel ?? ""));
+      const ta = new Date("01 " + String(a.monthLabel ?? ""));
+      const tb = new Date("01 " + String(b.monthLabel ?? ""));
       return ta.getTime() - tb.getTime();
     });
-    return NextResponse.json({ months: docs }, { status: 200 });
+    const normalizedDocs = docs.map((d) => ({
+      ...d,
+      records: Array.isArray(d.records)
+        ? mergeNormalizedAttendanceRecords(d.records, String(d.monthLabel ?? ""))
+        : [],
+    }));
+    return NextResponse.json({ months: normalizedDocs }, { status: 200 });
   } catch (error) {
     console.error("GET monthly-attendance error:", error);
     return NextResponse.json({ error: "Internal server error." }, { status: 500 });
@@ -473,7 +484,8 @@ export async function POST(req: NextRequest) {
         wfhRequests,
         bankHolidays,
         companyHolidays,
-      })
+      }),
+      monthLabel
     );
 
     const docId = toDocId(monthLabel);
@@ -573,15 +585,18 @@ export async function PATCH(req: NextRequest) {
 
     let updatedMonths = 0;
     for (const m of toProcess) {
-      const reconciled = reconcileMonthRecords({
-        monthLabel: m.monthLabel,
-        records: m.records ?? [],
-        userNameById,
-        leaves,
-        wfhRequests,
-        bankHolidays,
-        companyHolidays,
-      });
+      const reconciled = enrichRecordsWithLateFlags(
+        reconcileMonthRecords({
+          monthLabel: m.monthLabel,
+          records: m.records ?? [],
+          userNameById,
+          leaves,
+          wfhRequests,
+          bankHolidays,
+          companyHolidays,
+        }),
+        m.monthLabel
+      );
       await updateDoc("monthlyAttendance", m.id, { records: reconciled });
       await savePayslipsForMonth(
         m.monthLabel,
