@@ -1754,7 +1754,8 @@ console.log("[PASS] leave quota & exhaustion capping tests");
   assert.strictEqual(mergedDharam.length, 1);
   assert.strictEqual(mergedDharam[0].employeeCode, "6");
   assert.strictEqual(mergedDharam[0].employeeName, "DHARAM MEHRA");
-  console.log("[PASS] Dharam / Dharam Mehera -> DHARAM MEHRA alias merge tests");
+  assert.strictEqual(salBreakdownMod.resolveConfiguredEmployeeEmail("AKSHAY PARAKH"), "akshayparakh1988@gmail.com");
+  console.log("[PASS] Dharam / Dharam Mehera -> DHARAM MEHRA alias merge & Akshay Parakh email fallback tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

@@ -11,6 +11,7 @@ import {
   fuzzySalaryNameMatch,
   getEmployeeSalarySummary,
   normalizeSalaryName,
+  resolveConfiguredEmployeeEmail,
 } from "@/lib/salaryBreakdown";
 import {
   mergeNormalizedAttendanceRecords,
@@ -243,7 +244,10 @@ export async function dispatchMonthlyPayslips(
 
       if (!sendEmail) return;
 
-      const employeeEmail = matchedUser?.email?.trim() || "";
+      const employeeEmail =
+        matchedUser?.email?.trim() ||
+        resolveConfiguredEmployeeEmail(record.employeeName) ||
+        "";
       if (!employeeEmail || !employeeEmail.includes("@")) {
         emailResults.push({
           employeeName: record.employeeName,

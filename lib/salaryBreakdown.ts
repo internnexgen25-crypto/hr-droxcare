@@ -39,6 +39,7 @@ export type MasterSalaryConfig = {
   bankAccount?: string;
   ifscCode?: string;
   employmentType?: EmploymentType;
+  email?: string;
 };
 
 export const DIRECT_PAYSLIP_EMPLOYEES = [
@@ -52,7 +53,7 @@ export const DIRECT_PAYSLIP_EMPLOYEES = [
 ];
 
 export const HARDCODED_SALARY_CONFIG: Record<string, MasterSalaryConfig> = {
-  "Akshay Parakh": { basic: 42600, hra: 21300, other: 21100, doj: "2019-05-01", designation: "Sr Manager Sales", department: "Nexgen", bankAccount: "50100040054868", ifscCode: "HDFC0000411" },
+  "Akshay Parakh": { basic: 42600, hra: 21300, other: 21100, doj: "2019-05-01", designation: "Sr Manager Sales", department: "Nexgen", bankAccount: "50100040054868", ifscCode: "HDFC0000411", email: "akshayparakh1988@gmail.com" },
   "Kunal Poojari": { basic: 38500, hra: 30800, other: 7700, doj: "2022-10-10", designation: "Project Manager", department: "Nexgen", bankAccount: "2251234043473210", ifscCode: "AUBL0002340" },
   "Shweta Tiwari": { basic: 13250, hra: 10600, other: 2650, doj: "2022-10-27", designation: "Hitachi-Accounts Manager", department: "Nexgen", bankAccount: "2251234044663336", ifscCode: "AUBL0002340" },
   "Priya Sharma": { basic: 13500, hra: 10800, other: 2700, doj: "2022-11-01", designation: "Accounts Manager", department: "Nexgen", bankAccount: "2251234044664069", ifscCode: "AUBL0002340" },
@@ -85,6 +86,15 @@ export function normalizeSalaryName(value: string): string {
   if (norm === "vishal shau") return "vishal sahu";
   if (norm === "dharam" || norm === "dharam mehera") return "dharam mehra";
   return norm;
+}
+
+export function resolveConfiguredEmployeeEmail(name: string): string {
+  for (const [key, cfg] of Object.entries(HARDCODED_SALARY_CONFIG)) {
+    if (cfg.email && (normalizeSalaryName(key) === normalizeSalaryName(name) || fuzzySalaryNameMatch(key, name))) {
+      return cfg.email;
+    }
+  }
+  return "";
 }
 
 export function fuzzySalaryNameMatch(name1: string, name2: string): boolean {

@@ -33,7 +33,7 @@ import { parseAttendanceFile } from "@/utils/attendanceParser";
 import type { PayslipMonthGroup, PayslipRecord } from "@/lib/payroll";
 import { mapPayslipRecordToPdfInput } from "@/lib/payslipMapping";
 import { DEFAULT_PAYROLL_CONFIG } from "@/lib/payrollConfig";
-import { getEmployeeSalarySummary, resolveEmployeeInHandSalary, scaleSalaryComponents } from "@/lib/salaryBreakdown";
+import { getEmployeeSalarySummary, resolveConfiguredEmployeeEmail, resolveEmployeeInHandSalary, scaleSalaryComponents } from "@/lib/salaryBreakdown";
 import { sortAndFilterBySearch } from "@/lib/searchSort";
 import { calculateEmployeeLeaveStats } from "@/lib/leaveCalculation";
 import { createEmployeeReportPdfBytes } from "@/lib/employeeReportPdf";
@@ -1747,7 +1747,10 @@ export default function AdminPage() {
             (targetUser as any)?.empCode ||
             params.empCode ||
             "—",
-          email: targetUser?.email || "Not registered",
+          email:
+            targetUser?.email ||
+            resolveConfiguredEmployeeEmail(targetUser?.name || params.empName) ||
+            "Not registered",
           phone: targetUser?.phone || "—",
           role: targetUser?.role || "employee",
           designation: targetUser?.designation || "Employee",
@@ -3833,9 +3836,12 @@ export default function AdminPage() {
                             </td>
                             {/* Email */}
                             <td className="px-3 sm:px-5 py-3 sm:py-4 text-xs">
-                              {row.registered && emp
-                                ? <span className="text-gray-600">{emp.email}</span>
-                                : <span className="italic text-gray-400">Not registered yet</span>}
+                              {(() => {
+                                const resolvedEmail = emp?.email || resolveConfiguredEmployeeEmail(row.empName);
+                                return resolvedEmail
+                                  ? <span className="text-gray-600">{resolvedEmail}</span>
+                                  : <span className="italic text-gray-400">Not registered yet</span>;
+                              })()}
                             </td>
                             {/* Role */}
                             <td className="hidden sm:table-cell px-3 sm:px-5 py-3 sm:py-4">

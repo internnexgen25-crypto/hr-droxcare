@@ -7,6 +7,7 @@ import { computeCountsFromDaily, mergeNormalizedAttendanceRecords, normalizeAtte
 import { annotateDailyWithFlags, computeAttendanceFlagSummary } from "@/lib/attendanceFlags";
 import { createEmployeeMonthlyAttendancePdfBytes } from "@/lib/attendanceReportPdf";
 import { sendAttendanceReportEmail } from "@/lib/emailService";
+import { resolveConfiguredEmployeeEmail } from "@/lib/salaryBreakdown";
 import { savePayslipsForMonth, type PayrollAttendanceRecord, type PayrollUser } from "@/lib/payroll";
 import { generateMonthlyPayroll } from "@/lib/payrollService";
 import { requireAdmin, requireAuth } from "@/lib/authServer";
@@ -156,7 +157,11 @@ async function dispatchAttendanceReportEmailsForMonth(params: {
       userByName.get(normalizeAttendanceName(rec.employeeName)) ||
       (rec.employeeCode ? userByCode.get(String(rec.employeeCode).trim().toUpperCase()) : undefined);
 
-    const email = String(matchedUser?.email ?? "").trim().toLowerCase();
+    const email = String(
+      matchedUser?.email || resolveConfiguredEmployeeEmail(rec.employeeName) || ""
+    )
+      .trim()
+      .toLowerCase();
     if (!email || !email.includes("@") || matchedUser?.isExEmployee) {
       skipped += 1;
       continue;

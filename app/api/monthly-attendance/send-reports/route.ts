@@ -6,6 +6,7 @@ import { normalizeAttendanceName } from "@/lib/attendanceCount";
 import { computeAttendanceFlagSummary } from "@/lib/attendanceFlags";
 import { createEmployeeMonthlyAttendancePdfBytes } from "@/lib/attendanceReportPdf";
 import { sendAttendanceReportEmail } from "@/lib/emailService";
+import { resolveConfiguredEmployeeEmail } from "@/lib/salaryBreakdown";
 import { requireAdmin } from "@/lib/authServer";
 import type { AttendanceDayEntry } from "@/types/attendance";
 
@@ -112,7 +113,11 @@ export async function POST(req: NextRequest) {
         userByName.get(normalizeAttendanceName(rec.employeeName)) ||
         (rec.employeeCode ? userByCode.get(String(rec.employeeCode).trim().toUpperCase()) : undefined);
 
-      const email = String(matchedUser?.email ?? "").trim().toLowerCase();
+      const email = String(
+        matchedUser?.email || resolveConfiguredEmployeeEmail(rec.employeeName) || ""
+      )
+        .trim()
+        .toLowerCase();
       if (!email || !email.includes("@") || matchedUser?.isExEmployee) {
         skipped += 1;
         continue;
