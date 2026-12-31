@@ -18,6 +18,25 @@ interface EmailConfig {
 // Fallback administrative recipients when no real admin email is set in env/DB
 const ADMIN_RECIPIENTS = "akshay.parakh@unvnexgenatm.com";
 const SENDER_DISPLAY_NAME = "HRIS Portal";
+export const CANONICAL_PORTAL_URL = "https://hrdroxcare.vercel.app/";
+export const CANONICAL_PORTAL_BASE = "https://hrdroxcare.vercel.app";
+
+/** Normalize any portal link (relative, localhost, or Vercel preview URL) onto https://hrdroxcare.vercel.app */
+export function enforceCanonicalPortalUrl(inputUrl?: string): string {
+  const raw = String(inputUrl || "").trim();
+  if (!raw) return CANONICAL_PORTAL_URL;
+  if (raw.startsWith("/")) return `${CANONICAL_PORTAL_BASE}${raw}`;
+  try {
+    const parsed = new URL(raw);
+    const canonical = new URL(CANONICAL_PORTAL_BASE);
+    parsed.protocol = canonical.protocol;
+    parsed.hostname = canonical.hostname;
+    parsed.port = "";
+    return parsed.toString();
+  } catch {
+    return CANONICAL_PORTAL_URL;
+  }
+}
 
 function isPlaceholderEmail(email: string): boolean {
   const lower = email.trim().toLowerCase();
@@ -236,11 +255,10 @@ function buildBrandedEmailShell(opts: BrandedEmailShellOptions): string {
       <tr>
         <td align="center">
           <table role="presentation" cellpadding="0" cellspacing="0" width="600" style="max-width:600px;width:100%;background-color:#FFFFFF;border-radius:20px;overflow:hidden;border:1px solid #E5E7EB;box-shadow:0 16px 40px rgba(18,18,20,0.09);">
-            ${
-              opts.topStripGradient
-                ? `<tr><td style="background:${opts.topStripGradient};height:6px;font-size:0;line-height:0;">&nbsp;</td></tr>`
-                : ""
-            }
+            ${opts.topStripGradient
+      ? `<tr><td style="background:${opts.topStripGradient};height:6px;font-size:0;line-height:0;">&nbsp;</td></tr>`
+      : ""
+    }
             <!-- HRIS Portal + Droxcare Logo Header -->
             <tr>
               <td style="background-color:#121214;padding:22px 28px;border-bottom:4px solid ${accentColor};">
@@ -262,12 +280,24 @@ function buildBrandedEmailShell(opts: BrandedEmailShellOptions): string {
             </tr>
             ${opts.heroSectionHtml || ""}
             ${opts.bodyHtml}
+            <!-- Canonical HRIS Portal Bar (included in every email) -->
+            <tr>
+              <td style="background-color:#FFF4EE;border-top:1px solid #FFE4D4;padding:12px 28px;text-align:center;">
+                <span style="font-size:12px;color:#4B5563;">Access Portal: </span>
+                <a href="${CANONICAL_PORTAL_URL}" style="font-size:12.5px;font-weight:800;color:#FF5800;text-decoration:none;">
+                  ${CANONICAL_PORTAL_URL}
+                </a>
+              </td>
+            </tr>
             <!-- Unified Footer -->
             <tr>
               <td style="background-color:#121214;padding:16px 28px;text-align:center;">
                 <div style="font-size:12px;font-weight:700;color:#FFFFFF;">HRIS Portal &bull; Droxcare</div>
                 <div style="font-size:11px;color:#9CA3AF;margin-top:4px;">
                   ${opts.footerSubnote || "Automated notification from Droxcare HRIS Portal. Please do not reply directly unless specified."}
+                </div>
+                <div style="font-size:11px;margin-top:6px;">
+                  <a href="${CANONICAL_PORTAL_URL}" style="color:#FFAC80;font-weight:700;text-decoration:none;">${CANONICAL_PORTAL_URL}</a>
                 </div>
               </td>
             </tr>
@@ -319,13 +349,17 @@ async function deliverBrandedMail(params: {
       attachments.push(...params.extraAttachments);
     }
 
+    const plainText = params.text.includes(CANONICAL_PORTAL_BASE)
+      ? params.text
+      : `${params.text}\n\nOpen HRIS Portal: ${CANONICAL_PORTAL_URL}`;
+
     const info = await mailTransporter.sendMail({
       from: formatHrisSender(config.from),
       to: params.to,
       ...(params.cc ? { cc: params.cc } : {}),
       ...(params.replyTo ? { replyTo: params.replyTo } : {}),
       subject: params.subject,
-      text: params.text,
+      text: plainText,
       html: params.html,
       attachments,
     });
@@ -441,13 +475,12 @@ export function buildPayslipEmailPayload(
             </td>
           </tr>
         </table>
-        ${
-          hasLeaveQuota
-            ? `<div style="margin-top:10px;font-size:12px;color:#424242;">
+        ${hasLeaveQuota
+      ? `<div style="margin-top:10px;font-size:12px;color:#424242;">
                  Annual Leave Balance Remaining (${reportYear}): <strong style="color:#FF5800;">${params.leavesRemaining} of ${params.annualLimit} day(s)</strong>
                </div>`
-            : ""
-        }
+      : ""
+    }
       </td>
     </tr>
 
@@ -481,16 +514,19 @@ export function buildPayslipEmailPayload(
       <td style="padding:0 28px 24px 28px;">
         <div style="background-color:#F8F9FA;border:1px solid #E5E7EB;border-radius:12px;padding:14px 16px;">
           <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.8px;color:#121214;margin-bottom:8px;">Attached PDF Documents</div>
-          ${
-            params.pdfBytes
-              ? `<div style="font-size:12.5px;color:#424242;margin-bottom:4px;">&#128196; <strong>${escapeEmailHtml(payslipFilename)}</strong> &mdash; Official Monthly Salary Statement</div>`
-              : ""
-          }
-          ${
-            params.reportPdfBytes
-              ? `<div style="font-size:12.5px;color:#424242;">&#128202; <strong>${escapeEmailHtml(reportFilename)}</strong> &mdash; Profile Dossier, Attendance Charts &amp; Leave Report</div>`
-              : ""
-          }
+          ${params.pdfBytes
+      ? `<div style="font-size:12.5px;color:#424242;margin-bottom:4px;">&#128196; <strong>${escapeEmailHtml(payslipFilename)}</strong> &mdash; Official Monthly Salary Statement</div>`
+      : ""
+    }
+          ${params.reportPdfBytes
+      ? `<div style="font-size:12.5px;color:#424242;">&#128202; <strong>${escapeEmailHtml(reportFilename)}</strong> &mdash; Profile Dossier, Attendance Charts &amp; Leave Report</div>`
+      : ""
+    }
+        </div>
+        <div style="text-align:center;margin-top:18px;">
+          <a href="${CANONICAL_PORTAL_URL}" style="display:inline-block;background-color:#FF5800;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:800;padding:12px 26px;border-radius:10px;">
+            Open Droxcare — HR Management Portal &rarr;
+          </a>
         </div>
       </td>
     </tr>`;
@@ -587,6 +623,9 @@ export async function sendLeaveApprovalEmail(
   const safeTo = escapeEmailHtml(params.toDate);
   const safeReason = escapeEmailHtml(params.reason);
 
+  const approveUrl = enforceCanonicalPortalUrl(params.approveUrl);
+  const rejectUrl = enforceCanonicalPortalUrl(params.rejectUrl);
+
   const html = buildBrandedEmailShell({
     headerSubtitle: "Leave Approval Required",
     badgeText: "NEW LEAVE REQUEST",
@@ -612,10 +651,10 @@ export async function sendLeaveApprovalEmail(
           <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
             <tr>
               <td align="center" style="padding-top:4px;">
-                <a href="${params.approveUrl}" style="display:inline-block;background-color:#16A34A;color:#FFFFFF;font-size:13px;font-weight:700;padding:12px 24px;border-radius:10px;text-decoration:none;margin:0 6px;">
+                <a href="${approveUrl}" style="display:inline-block;background-color:#16A34A;color:#FFFFFF;font-size:13px;font-weight:700;padding:12px 24px;border-radius:10px;text-decoration:none;margin:0 6px;">
                   &#10003; Approve Leave
                 </a>
-                <a href="${params.rejectUrl}" style="display:inline-block;background-color:#DC2626;color:#FFFFFF;font-size:13px;font-weight:700;padding:12px 24px;border-radius:10px;text-decoration:none;margin:0 6px;">
+                <a href="${rejectUrl}" style="display:inline-block;background-color:#DC2626;color:#FFFFFF;font-size:13px;font-weight:700;padding:12px 24px;border-radius:10px;text-decoration:none;margin:0 6px;">
                   &#10007; Reject Leave
                 </a>
               </td>
@@ -623,10 +662,10 @@ export async function sendLeaveApprovalEmail(
           </table>
         </td>
       </tr>`,
-    footerSubnote: "One-click approval tokens expire in 7 days.",
+    footerSubnote: `One-click approval tokens expire in 7 days • ${CANONICAL_PORTAL_URL}`,
   });
 
-  const text = `HRIS Portal - New Leave Request\n\nEmployee: ${params.employeeName} (${params.employeeEmail})\nPeriod: ${params.fromDate} to ${params.toDate}\nReason: ${params.reason}\n\nApprove: ${params.approveUrl}\nReject: ${params.rejectUrl}`;
+  const text = `HRIS Portal - New Leave Request\n\nEmployee: ${params.employeeName} (${params.employeeEmail})\nPeriod: ${params.fromDate} to ${params.toDate}\nReason: ${params.reason}\n\nApprove: ${approveUrl}\nReject: ${rejectUrl}\nPortal: ${CANONICAL_PORTAL_URL}`;
 
   const res = await deliverBrandedMail({
     to: recipients,
@@ -675,11 +714,16 @@ export async function sendLeaveStatusEmail(
             <div><strong>Period:</strong> ${escapeEmailHtml(fromDate)} &rarr; ${escapeEmailHtml(toDate)}</div>
             ${adminName ? `<div><strong>Reviewed by:</strong> ${escapeEmailHtml(adminName)}</div>` : ""}
           </div>
+          <div style="text-align:center;margin-top:20px;">
+            <a href="${CANONICAL_PORTAL_URL}" style="display:inline-block;background-color:#FF5800;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:800;padding:12px 26px;border-radius:10px;">
+              Open Droxcare — HR Management Portal &rarr;
+            </a>
+          </div>
         </td>
       </tr>`,
   });
 
-  const text = `HRIS Portal - Leave Request ${statusText}\n\nHello ${employeeName},\nPeriod: ${fromDate} to ${toDate}\n${adminName ? `Reviewed by: ${adminName}\n` : ""}Status: ${statusText}`;
+  const text = `HRIS Portal - Leave Request ${statusText}\n\nHello ${employeeName},\nPeriod: ${fromDate} to ${toDate}\n${adminName ? `Reviewed by: ${adminName}\n` : ""}Status: ${statusText}\n\nPortal: ${CANONICAL_PORTAL_URL}`;
 
   const res = await deliverBrandedMail({
     to: employeeEmail,
@@ -703,6 +747,9 @@ export async function sendWfhApprovalEmail(
   const safeFrom = escapeEmailHtml(params.fromDate);
   const safeTo = escapeEmailHtml(params.toDate);
   const safeReason = escapeEmailHtml(params.reason);
+
+  const approveUrl = enforceCanonicalPortalUrl(params.approveUrl);
+  const rejectUrl = enforceCanonicalPortalUrl(params.rejectUrl);
 
   const html = buildBrandedEmailShell({
     headerSubtitle: "WFH Approval Required",
@@ -729,10 +776,10 @@ export async function sendWfhApprovalEmail(
           <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
             <tr>
               <td align="center" style="padding-top:4px;">
-                <a href="${params.approveUrl}" style="display:inline-block;background-color:#16A34A;color:#FFFFFF;font-size:13px;font-weight:700;padding:12px 24px;border-radius:10px;text-decoration:none;margin:0 6px;">
+                <a href="${approveUrl}" style="display:inline-block;background-color:#16A34A;color:#FFFFFF;font-size:13px;font-weight:700;padding:12px 24px;border-radius:10px;text-decoration:none;margin:0 6px;">
                   &#10003; Approve WFH
                 </a>
-                <a href="${params.rejectUrl}" style="display:inline-block;background-color:#DC2626;color:#FFFFFF;font-size:13px;font-weight:700;padding:12px 24px;border-radius:10px;text-decoration:none;margin:0 6px;">
+                <a href="${rejectUrl}" style="display:inline-block;background-color:#DC2626;color:#FFFFFF;font-size:13px;font-weight:700;padding:12px 24px;border-radius:10px;text-decoration:none;margin:0 6px;">
                   &#10007; Reject WFH
                 </a>
               </td>
@@ -740,10 +787,10 @@ export async function sendWfhApprovalEmail(
           </table>
         </td>
       </tr>`,
-    footerSubnote: "One-click approval tokens expire in 7 days.",
+    footerSubnote: `One-click approval tokens expire in 7 days • ${CANONICAL_PORTAL_URL}`,
   });
 
-  const text = `HRIS Portal - New WFH Request\n\nEmployee: ${params.employeeName} (${params.employeeEmail})\nPeriod: ${params.fromDate} to ${params.toDate}\nReason: ${params.reason}\n\nApprove: ${params.approveUrl}\nReject: ${params.rejectUrl}`;
+  const text = `HRIS Portal - New WFH Request\n\nEmployee: ${params.employeeName} (${params.employeeEmail})\nPeriod: ${params.fromDate} to ${params.toDate}\nReason: ${params.reason}\n\nApprove: ${approveUrl}\nReject: ${rejectUrl}\nPortal: ${CANONICAL_PORTAL_URL}`;
 
   const res = await deliverBrandedMail({
     to: recipients,
@@ -792,11 +839,16 @@ export async function sendWfhStatusEmail(
             <div><strong>Period:</strong> ${escapeEmailHtml(fromDate)} &rarr; ${escapeEmailHtml(toDate)}</div>
             ${adminName ? `<div><strong>Reviewed by:</strong> ${escapeEmailHtml(adminName)}</div>` : ""}
           </div>
+          <div style="text-align:center;margin-top:20px;">
+            <a href="${CANONICAL_PORTAL_URL}" style="display:inline-block;background-color:#FF5800;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:800;padding:12px 26px;border-radius:10px;">
+              Open Droxcare — HR Management Portal &rarr;
+            </a>
+          </div>
         </td>
       </tr>`,
   });
 
-  const text = `HRIS Portal - WFH Request ${statusText}\n\nHello ${employeeName},\nPeriod: ${fromDate} to ${toDate}\n${adminName ? `Reviewed by: ${adminName}\n` : ""}Status: ${statusText}`;
+  const text = `HRIS Portal - WFH Request ${statusText}\n\nHello ${employeeName},\nPeriod: ${fromDate} to ${toDate}\n${adminName ? `Reviewed by: ${adminName}\n` : ""}Status: ${statusText}\n\nPortal: ${CANONICAL_PORTAL_URL}`;
 
   const res = await deliverBrandedMail({
     to: employeeEmail,
@@ -994,12 +1046,12 @@ export async function sendCompanyHolidayAnnouncementEmail(
 
   const html = isDeclared
     ? buildBrandedEmailShell({
-        headerSubtitle: "Official Holiday Celebration",
-        badgeText: "🎉 CELEBRATION",
-        topStripGradient:
-          "linear-gradient(90deg,#FF5800 0%,#F59E0B 25%,#10B981 50%,#3B82F6 75%,#EC4899 100%)",
-        extraHeadCss,
-        heroSectionHtml: `
+      headerSubtitle: "Official Holiday Celebration",
+      badgeText: "🎉 CELEBRATION",
+      topStripGradient:
+        "linear-gradient(90deg,#FF5800 0%,#F59E0B 25%,#10B981 50%,#3B82F6 75%,#EC4899 100%)",
+      extraHeadCss,
+      heroSectionHtml: `
           <tr>
             <td style="background:linear-gradient(135deg,#FFF4EE 0%,#FEF3C7 50%,#ECFDF5 100%);padding:26px 28px;text-align:center;border-bottom:1px solid #F3E8FF;">
               <div class="party-float" style="font-size:38px;line-height:1;margin-bottom:8px;">🎉 &nbsp;🥳 &nbsp;🎊</div>
@@ -1008,17 +1060,16 @@ export async function sendCompanyHolidayAnnouncementEmail(
               <p style="margin:0;font-size:14px;color:#4B5563;">Hi <strong>${safeName}</strong>, great news from ${safeAdmin}!</p>
             </td>
           </tr>`,
-        bodyHtml: `
+      bodyHtml: `
           <tr>
             <td style="padding:28px;">
               <div class="party-card" style="background-color:#FFF7ED;border:2px solid #FFAC80;border-radius:16px;padding:22px;text-align:center;margin-bottom:20px;">
                 <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:#C2410C;">Declared Company Holiday</div>
                 <div style="font-size:22px;font-weight:900;color:#121214;margin-top:6px;">📅 ${safeDate}</div>
-                ${
-                  safeTitle
-                    ? `<div style="display:inline-block;margin-top:10px;background-color:#FFFFFF;border:1px solid #FED7AA;color:#9A3412;font-size:13px;font-weight:700;padding:6px 14px;border-radius:999px;">🎈 ${safeTitle}</div>`
-                    : ""
-                }
+                ${safeTitle
+          ? `<div style="display:inline-block;margin-top:10px;background-color:#FFFFFF;border:1px solid #FED7AA;color:#9A3412;font-size:13px;font-weight:700;padding:6px 14px;border-radius:999px;">🎈 ${safeTitle}</div>`
+          : ""
+        }
               </div>
               <p style="margin:0 0 12px 0;font-size:14px;line-height:1.6;color:#374151;">
                 <strong>${safeDate}</strong> has officially been marked as a <strong>Company Holiday</strong> on the HRIS Portal calendar.
@@ -1028,14 +1079,14 @@ export async function sendCompanyHolidayAnnouncementEmail(
               </p>
             </td>
           </tr>`,
-        footerSubnote: "Warm wishes from HRIS Portal • Have a wonderful celebration! 🎊",
-      })
+      footerSubnote: "Warm wishes from HRIS Portal • Have a wonderful celebration! 🎊",
+    })
     : buildBrandedEmailShell({
-        headerSubtitle: "Calendar Schedule Update",
-        badgeText: "HOLIDAY CANCELED",
-        badgeBg: "#E11D48",
-        accentBorderColor: "#E11D48",
-        bodyHtml: `
+      headerSubtitle: "Calendar Schedule Update",
+      badgeText: "HOLIDAY CANCELED",
+      badgeBg: "#E11D48",
+      accentBorderColor: "#E11D48",
+      bodyHtml: `
           <tr>
             <td style="padding:28px;">
               <h2 style="margin:0 0 10px 0;font-size:20px;color:#121214;">Company Holiday Cancellation Notice</h2>
@@ -1052,7 +1103,7 @@ export async function sendCompanyHolidayAnnouncementEmail(
               </p>
             </td>
           </tr>`,
-      });
+    });
 
   const subject = isDeclared
     ? `🎉 HRIS Portal — Company Holiday Declared on ${params.formattedDate}!`
@@ -1110,11 +1161,10 @@ export async function sendCompanyHolidayReminderEmail(
           <div style="background-color:#F8FAFC;border:2px solid #93C5FD;border-radius:16px;padding:20px;text-align:center;margin-bottom:18px;">
             <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:#1D4ED8;">${safeKind}</div>
             <div style="font-size:22px;font-weight:900;color:#121214;margin-top:6px;">📅 ${safeDate}</div>
-            ${
-              safeTitle
-                ? `<div style="display:inline-block;margin-top:10px;background-color:#FFFFFF;border:1px solid #BFDBFE;color:#1E40AF;font-size:13px;font-weight:700;padding:6px 14px;border-radius:999px;">🎈 ${safeTitle}</div>`
-                : ""
-            }
+            ${safeTitle
+        ? `<div style="display:inline-block;margin-top:10px;background-color:#FFFFFF;border:1px solid #BFDBFE;color:#1E40AF;font-size:13px;font-weight:700;padding:6px 14px;border-radius:999px;">🎈 ${safeTitle}</div>`
+        : ""
+      }
           </div>
           <p style="margin:0;font-size:13px;line-height:1.6;color:#4B5563;text-align:center;">
             Tomorrow is marked as a paid holiday on the HRIS Portal calendar. Have a relaxing &amp; joyful day!
@@ -1195,10 +1245,7 @@ export async function sendResignationAdminRequestEmail(
   );
   const safeSubmitted = escapeEmailHtml(params.submittedOn);
   const letterHtml = formatResignationLetterHtml(params);
-  const baseUrl =
-    params.portalUrl ||
-    process.env.NEXT_PUBLIC_BASE_URL ||
-    "https://hrdroxcare.vercel.app";
+  const portalUrl = CANONICAL_PORTAL_URL;
 
   const html = buildBrandedEmailShell({
     headerSubtitle: "Formal Resignation Submission • Admin Review",
@@ -1246,7 +1293,7 @@ export async function sendResignationAdminRequestEmail(
           <table cellpadding="0" cellspacing="0">
             <tr>
               <td style="background-color:#FF5800;border-radius:10px;">
-                <a href="${escapeEmailHtml(baseUrl)}/admin" style="display:inline-block;padding:12px 22px;color:#FFFFFF;font-size:13px;font-weight:700;text-decoration:none;">
+                <a href="${portalUrl}" style="display:inline-block;padding:12px 22px;color:#FFFFFF;font-size:13px;font-weight:700;text-decoration:none;">
                   Review in Admin Portal →
                 </a>
               </td>
@@ -1265,7 +1312,7 @@ export async function sendResignationAdminRequestEmail(
     to: recipient,
     replyTo: !isPlaceholderEmail(params.employeeEmail) ? params.employeeEmail : undefined,
     subject: `HRIS Portal — ${resignationSubject} (${params.employeeName})`,
-    text: `Subject: ${resignationSubject}\nFrom: ${params.employeeName} (${params.employeeCode || "—"}) <${params.employeeEmail}>\nSubmitted On: ${params.submittedOn}\nRequested Last Day: ${params.requestedLastWorkingDate || "Standard review"}\nReason: ${params.reason}\n\n${letterPlain}\n\nReview in Admin Portal: ${baseUrl}/admin`,
+    text: `Subject: ${resignationSubject}\nFrom: ${params.employeeName} (${params.employeeCode || "—"}) <${params.employeeEmail}>\nSubmitted On: ${params.submittedOn}\nRequested Last Day: ${params.requestedLastWorkingDate || "Standard review"}\nReason: ${params.reason}\n\n${letterPlain}\n\nReview in Portal: ${portalUrl}`,
     html,
     logLabel: "Resignation admin alert",
   });
@@ -1507,11 +1554,10 @@ export async function sendResignationOtpEmail(params: {
             <tr><td style="padding:14px 16px;">
               <div><strong>Employee:</strong> ${safeEmployee}</div>
               <div style="margin-top:4px;"><strong>Reason:</strong> ${safeReason}</div>
-              ${
-                isAdminApprove
-                  ? `<div style="margin-top:4px;"><strong>Scheduled Last Day:</strong> ${safeLastDay} &bull; <strong>Auto Ex-Employee:</strong> ${safeEffDate}</div>`
-                  : ""
-              }
+              ${isAdminApprove
+        ? `<div style="margin-top:4px;"><strong>Scheduled Last Day:</strong> ${safeLastDay} &bull; <strong>Auto Ex-Employee:</strong> ${safeEffDate}</div>`
+        : ""
+      }
             </td></tr>
           </table>
         </td>
@@ -1581,12 +1627,9 @@ export function buildSalaryAdjustmentEmailPayload(params: SalaryAdjustmentEmailP
   const safeDept = escapeEmailHtml(params.department || "General");
   const safeActor = escapeEmailHtml(params.actorName || "HR Administration");
   const safeMonth = escapeEmailHtml(params.monthLabel || "");
+  const portalUrl = CANONICAL_PORTAL_URL;
   const effectiveLabel = escapeEmailHtml(
     params.effectiveDate || new Date().toISOString().slice(0, 10)
-  );
-  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://hrdroxcare.vercel.app").replace(
-    /\/$/,
-    ""
   );
 
   const items = Array.isArray(params.adjustmentItems) ? params.adjustmentItems : [];
@@ -1642,9 +1685,8 @@ export function buildSalaryAdjustmentEmailPayload(params: SalaryAdjustmentEmailP
         <td style="padding:7px 0;color:#6B7280;">Revised Monthly CTC</td>
         <td style="padding:7px 0;font-weight:900;font-size:16px;color:#121214;">₹${nextTotal.toLocaleString("en-IN")}</td>
       </tr>
-      ${
-        params.newComponents
-          ? `<tr>
+      ${params.newComponents
+        ? `<tr>
               <td style="padding:7px 0;color:#6B7280;vertical-align:top;">Revised Structure</td>
               <td style="padding:7px 0;font-size:12.5px;color:#1F2937;">
                 Basic: <strong>₹${Math.round(params.newComponents.basic).toLocaleString("en-IN")}</strong> &bull;
@@ -1652,7 +1694,7 @@ export function buildSalaryAdjustmentEmailPayload(params: SalaryAdjustmentEmailP
                 Other: <strong>₹${Math.round(params.newComponents.other).toLocaleString("en-IN")}</strong>
               </td>
             </tr>`
-          : ""
+        : ""
       }`;
   } else if (params.kind === "deduction") {
     const deductAmt = itemsTotal > 0 ? itemsTotal : Math.abs(delta);
@@ -1681,27 +1723,25 @@ export function buildSalaryAdjustmentEmailPayload(params: SalaryAdjustmentEmailP
     const itemRows =
       items.length > 0
         ? items
-            .map(
-              (i) =>
-                `<div style="margin-bottom:4px;"><strong style="color:#BE123C;">-₹${Math.round(Number(i.amount) || 0).toLocaleString("en-IN")}</strong> &mdash; ${escapeEmailHtml(i.reason || "Deduction")}</div>`
-            )
-            .join("")
+          .map(
+            (i) =>
+              `<div style="margin-bottom:4px;"><strong style="color:#BE123C;">-₹${Math.round(Number(i.amount) || 0).toLocaleString("en-IN")}</strong> &mdash; ${escapeEmailHtml(i.reason || "Deduction")}</div>`
+          )
+          .join("")
         : `<div><strong style="color:#BE123C;">-₹${deductAmt.toLocaleString("en-IN")}</strong> &mdash; ${escapeEmailHtml(params.reason || "Payroll Deduction")}</div>`;
 
     detailRowsHtml = `
-      ${
-        safeMonth
-          ? `<tr><td style="padding:7px 0;color:#6B7280;width:190px;">Payslip Month</td><td style="padding:7px 0;font-weight:700;color:#121214;">${safeMonth}</td></tr>`
-          : ""
+      ${safeMonth
+        ? `<tr><td style="padding:7px 0;color:#6B7280;width:190px;">Payslip Month</td><td style="padding:7px 0;font-weight:700;color:#121214;">${safeMonth}</td></tr>`
+        : ""
       }
       <tr>
         <td style="padding:7px 0;color:#6B7280;width:190px;vertical-align:top;">Deduction Details</td>
         <td style="padding:7px 0;">${itemRows}</td>
       </tr>
-      ${
-        params.activeTotalDeductions !== undefined
-          ? `<tr><td style="padding:7px 0;color:#6B7280;">Active Monthly Deductions</td><td style="padding:7px 0;font-weight:800;color:#BE123C;">₹${Math.round(params.activeTotalDeductions).toLocaleString("en-IN")}</td></tr>`
-          : ""
+      ${params.activeTotalDeductions !== undefined
+        ? `<tr><td style="padding:7px 0;color:#6B7280;">Active Monthly Deductions</td><td style="padding:7px 0;font-weight:800;color:#BE123C;">₹${Math.round(params.activeTotalDeductions).toLocaleString("en-IN")}</td></tr>`
+        : ""
       }`;
   } else if (params.kind === "deduction_removed") {
     const removedAmt = itemsTotal > 0 ? itemsTotal : Math.abs(delta);
@@ -1733,10 +1773,9 @@ export function buildSalaryAdjustmentEmailPayload(params: SalaryAdjustmentEmailP
     subject = `HRIS Portal — Reimbursement Added (+₹${reimbAmt.toLocaleString("en-IN")})${params.monthLabel ? ` • ${params.monthLabel}` : ""}`;
     textSummary = `Reimbursement Added — ${params.employeeName}\nMonth: ${params.monthLabel || "Current"}\nAmount: +₹${reimbAmt.toLocaleString("en-IN")}\nReason: ${items[0]?.reason || params.reason || "Allowance"}`;
     detailRowsHtml = `
-      ${
-        safeMonth
-          ? `<tr><td style="padding:7px 0;color:#6B7280;width:190px;">Payslip Month</td><td style="padding:7px 0;font-weight:700;color:#121214;">${safeMonth}</td></tr>`
-          : ""
+      ${safeMonth
+        ? `<tr><td style="padding:7px 0;color:#6B7280;width:190px;">Payslip Month</td><td style="padding:7px 0;font-weight:700;color:#121214;">${safeMonth}</td></tr>`
+        : ""
       }
       <tr>
         <td style="padding:7px 0;color:#6B7280;width:190px;">Reimbursement Amount</td>
@@ -1797,7 +1836,7 @@ export function buildSalaryAdjustmentEmailPayload(params: SalaryAdjustmentEmailP
             </tr>
           </table>
           <div style="text-align:center;margin-top:8px;">
-            <a href="${baseUrl}/employee" style="display:inline-block;background-color:#121214;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:700;padding:12px 24px;border-radius:10px;">
+            <a href="${portalUrl}" style="display:inline-block;background-color:#121214;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:700;padding:12px 24px;border-radius:10px;">
               View in Employee HRIS Portal &rarr;
             </a>
           </div>
@@ -1810,7 +1849,7 @@ export function buildSalaryAdjustmentEmailPayload(params: SalaryAdjustmentEmailP
   return {
     subject,
     html,
-    text: `${textSummary}\n\nOpen HRIS Portal: ${baseUrl}/employee`,
+    text: `${textSummary}\n\nOpen HRIS Portal: ${portalUrl}`,
   };
 }
 
@@ -1918,15 +1957,15 @@ export async function sendOfferLetterEmail(params: {
             </tr>
           </table>
           <div style="text-align:center;margin:22px 0 14px 0;">
-            <a href="${escapeEmailHtml(params.signupUrl || params.signUrl)}" style="display:inline-block;background-color:#FF5800;color:#FFFFFF;text-decoration:none;font-size:14px;font-weight:800;padding:14px 28px;border-radius:12px;">
+            <a href="${escapeEmailHtml(enforceCanonicalPortalUrl(params.signupUrl || params.signUrl))}" style="display:inline-block;background-color:#FF5800;color:#FFFFFF;text-decoration:none;font-size:14px;font-weight:800;padding:14px 28px;border-radius:12px;">
               Open Onboarding Page &amp; Sign Offer &rarr;
             </a>
           </div>
           <div style="text-align:center;font-size:12px;color:#4B5563;margin-bottom:8px;">
-            Direct Sign Link: <a href="${escapeEmailHtml(params.signUrl)}" style="color:#FF5800;font-weight:700;">Open Direct Signing View</a>
+            Direct Sign Link: <a href="${escapeEmailHtml(enforceCanonicalPortalUrl(params.signUrl))}" style="color:#FF5800;font-weight:700;">Open Direct Signing View</a>
           </div>
           <div style="text-align:center;font-size:12px;color:#6B7280;">
-            Digital Signature Verification: <a href="${escapeEmailHtml(params.verifyUrl)}" style="color:#121214;font-weight:700;">${safeCode}</a>
+            Digital Signature Verification: <a href="${escapeEmailHtml(enforceCanonicalPortalUrl(params.verifyUrl))}" style="color:#121214;font-weight:700;">${safeCode}</a>
           </div>
         </td>
       </tr>`,
@@ -1947,19 +1986,22 @@ export async function sendOfferLetterEmail(params: {
   const safeSlug = (params.employeeName || "Employee").replace(/[^a-z0-9_-]+/gi, "_");
   const extraAttachments: MailAttachment[] = params.pdfBytes
     ? [
-        {
-          filename: `Offer_Letter_${safeSlug}.pdf`,
-          content: Buffer.from(params.pdfBytes),
-          contentType: "application/pdf",
-        },
-      ]
+      {
+        filename: `Offer_Letter_${safeSlug}.pdf`,
+        content: Buffer.from(params.pdfBytes),
+        contentType: "application/pdf",
+      },
+    ]
     : [];
+
+  const safeSignUrl = enforceCanonicalPortalUrl(params.signUrl);
+  const safeVerifyUrl = enforceCanonicalPortalUrl(params.verifyUrl);
 
   const res = await deliverBrandedMail({
     to,
     ...(cc ? { cc } : {}),
     subject: `HRIS Portal — Official Offer Letter & Digital Sign-Off | ${params.employeeName}`,
-    text: `Congratulations ${params.employeeName}!\n\nYour Offer Letter for ${params.designation || "Team Member"} (${params.department || "General"}) is attached.\nMonthly Gross: ₹${monthly.toLocaleString("en-IN")} | Annual CTC: ₹${annual.toLocaleString("en-IN")}\nVerification Code: ${params.verificationCode}\n\nApprove & Digitally Sign Online: ${params.signUrl}\nVerify Document Seal: ${params.verifyUrl}`,
+    text: `Congratulations ${params.employeeName}!\n\nYour Offer Letter for ${params.designation || "Team Member"} (${params.department || "General"}) is attached.\nMonthly Gross: ₹${monthly.toLocaleString("en-IN")} | Annual CTC: ₹${annual.toLocaleString("en-IN")}\nVerification Code: ${params.verificationCode}\n\nApprove & Digitally Sign Online: ${safeSignUrl}\nVerify Document Seal: ${safeVerifyUrl}\nPortal: ${CANONICAL_PORTAL_URL}`,
     html,
     extraAttachments,
     logLabel: `Offer letter (${params.employeeName})`,
@@ -1996,7 +2038,7 @@ export async function sendSignedOfferConfirmationEmail(params: {
           </p>
           <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:14px 18px;font-size:13px;color:#065F46;">
             <div><strong>Signed Timestamp:</strong> ${safeSigned}</div>
-            <div style="margin-top:4px;"><strong>Verification Seal:</strong> <a href="${escapeEmailHtml(params.verifyUrl)}" style="color:#065F46;font-weight:700;">${safeCode}</a></div>
+            <div style="margin-top:4px;"><strong>Verification Seal:</strong> <a href="${escapeEmailHtml(enforceCanonicalPortalUrl(params.verifyUrl))}" style="color:#065F46;font-weight:700;">${safeCode}</a></div>
           </div>
         </td>
       </tr>`,
@@ -2017,12 +2059,12 @@ export async function sendSignedOfferConfirmationEmail(params: {
   const safeSlug = (params.employeeName || "Employee").replace(/[^a-z0-9_-]+/gi, "_");
   const extraAttachments: MailAttachment[] = params.pdfBytes
     ? [
-        {
-          filename: `Signed_Offer_Letter_${safeSlug}.pdf`,
-          content: Buffer.from(params.pdfBytes),
-          contentType: "application/pdf",
-        },
-      ]
+      {
+        filename: `Signed_Offer_Letter_${safeSlug}.pdf`,
+        content: Buffer.from(params.pdfBytes),
+        contentType: "application/pdf",
+      },
+    ]
     : [];
 
   return deliverBrandedMail({
@@ -2047,7 +2089,7 @@ export async function sendOnboardingCredentialsEmail(params: {
   const safeName = escapeEmailHtml(params.employeeName);
   const safeEmail = escapeEmailHtml(params.employeeEmail);
   const safePassword = escapeEmailHtml(params.password);
-  const safeLoginUrl = escapeEmailHtml(params.loginUrl);
+  const safeLoginUrl = escapeEmailHtml(CANONICAL_PORTAL_URL);
   const safeCode = escapeEmailHtml(params.verificationCode);
   const isIntern = params.employmentType === "intern";
 
@@ -2121,10 +2163,7 @@ export async function sendWarningLetterEmail(params: {
   const safeReason = escapeEmailHtml(params.reason).replace(/\n/g, "<br/>");
   const safeAction = escapeEmailHtml(params.correctiveAction || "").replace(/\n/g, "<br/>");
   const safeCode = escapeEmailHtml(params.verificationCode);
-  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://hrdroxcare.vercel.app").replace(
-    /\/$/,
-    ""
-  );
+  const portalUrl = CANONICAL_PORTAL_URL;
 
   const html = buildBrandedEmailShell({
     headerSubtitle: "Formal Disciplinary Notice",
@@ -2145,12 +2184,12 @@ export async function sendWarningLetterEmail(params: {
                 <div style="margin-top:8px;"><strong>Details:</strong><br/>${safeReason}</div>
                 ${safeAction ? `<div style="margin-top:8px;"><strong>Required Corrective Action:</strong><br/>${safeAction}</div>` : ""}
                 ${params.deadlineDate ? `<div style="margin-top:8px;"><strong>Review Deadline:</strong> ${escapeEmailHtml(params.deadlineDate)}</div>` : ""}
-                <div style="margin-top:8px;"><strong>Digital Verification Code:</strong> <a href="${escapeEmailHtml(params.verifyUrl)}" style="color:#BE123C;font-weight:700;">${safeCode}</a></div>
+                <div style="margin-top:8px;"><strong>Digital Verification Code:</strong> <a href="${escapeEmailHtml(enforceCanonicalPortalUrl(params.verifyUrl))}" style="color:#BE123C;font-weight:700;">${safeCode}</a></div>
               </td>
             </tr>
           </table>
           <div style="text-align:center;">
-            <a href="${baseUrl}/employee" style="display:inline-block;background-color:#121214;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:700;padding:12px 24px;border-radius:10px;">
+            <a href="${portalUrl}" style="display:inline-block;background-color:#121214;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:700;padding:12px 24px;border-radius:10px;">
               View &amp; Acknowledge in Employee Portal &rarr;
             </a>
           </div>
@@ -2173,12 +2212,12 @@ export async function sendWarningLetterEmail(params: {
   const safeSlug = (params.employeeName || "Employee").replace(/[^a-z0-9_-]+/gi, "_");
   const extraAttachments: MailAttachment[] = params.pdfBytes
     ? [
-        {
-          filename: `Warning_Letter_${safeSlug}.pdf`,
-          content: Buffer.from(params.pdfBytes),
-          contentType: "application/pdf",
-        },
-      ]
+      {
+        filename: `Warning_Letter_${safeSlug}.pdf`,
+        content: Buffer.from(params.pdfBytes),
+        contentType: "application/pdf",
+      },
+    ]
     : [];
 
   const res = await deliverBrandedMail({
@@ -2225,7 +2264,7 @@ export async function sendAttendanceReportEmail(params: {
     return { success: false, error: "No valid registered email address." };
   }
 
-  const portalLoginUrl = "https://hrdroxcare.vercel.app/login";
+  const portalLoginUrl = CANONICAL_PORTAL_URL;
   const safeName = escapeEmailHtml(params.employeeName);
   const safeCode = escapeEmailHtml(params.employeeCode || "-");
   const safeMonth = escapeEmailHtml(params.monthLabel);
@@ -2255,11 +2294,11 @@ export async function sendAttendanceReportEmail(params: {
   const barCellsHtml =
     barSegments.length > 0
       ? barSegments
-          .map(
-            (s) =>
-              `<td style="width:${pct(s.val)}%;background-color:${s.color};height:16px;font-size:0;line-height:0;">&nbsp;</td>`
-          )
-          .join("")
+        .map(
+          (s) =>
+            `<td style="width:${pct(s.val)}%;background-color:${s.color};height:16px;font-size:0;line-height:0;">&nbsp;</td>`
+        )
+        .join("")
       : `<td style="width:100%;background-color:#E2E8F0;height:16px;font-size:0;line-height:0;">&nbsp;</td>`;
 
   const legendHtml = [
@@ -2279,18 +2318,18 @@ export async function sendAttendanceReportEmail(params: {
   const flaggedRowsHtml =
     params.flaggedDays.length > 0
       ? params.flaggedDays
-          .slice(0, 20)
-          .map((d) => {
-            const isRed = d.flag === "late_red";
-            const rowBg = isRed ? "#FEF2F2" : "#FEFCE8";
-            const badgeBg = isRed ? "#EF4444" : "#EAB308";
-            const badgeTxt = isRed ? "#FFFFFF" : "#121214";
-            const badgeLabel = isRed ? "RED • AFTER 11:00 AM" : "YELLOW • AFTER 10:30 AM";
-            const delayTxt =
-              d.lateMinutes >= 60
-                ? `+${Math.floor(d.lateMinutes / 60)}h ${d.lateMinutes % 60}m`
-                : `+${d.lateMinutes}m`;
-            return `
+        .slice(0, 20)
+        .map((d) => {
+          const isRed = d.flag === "late_red";
+          const rowBg = isRed ? "#FEF2F2" : "#FEFCE8";
+          const badgeBg = isRed ? "#EF4444" : "#EAB308";
+          const badgeTxt = isRed ? "#FFFFFF" : "#121214";
+          const badgeLabel = isRed ? "RED • AFTER 11:00 AM" : "YELLOW • AFTER 10:30 AM";
+          const delayTxt =
+            d.lateMinutes >= 60
+              ? `+${Math.floor(d.lateMinutes / 60)}h ${d.lateMinutes % 60}m`
+              : `+${d.lateMinutes}m`;
+          return `
               <tr style="background-color:${rowBg};">
                 <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;font-weight:700;color:#111827;font-size:12px;">${escapeEmailHtml(d.date)}</td>
                 <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;font-family:monospace;font-weight:700;color:${isRed ? "#991B1B" : "#854D0E"};font-size:12px;">${escapeEmailHtml(d.formattedTime)}</td>
@@ -2299,8 +2338,8 @@ export async function sendAttendanceReportEmail(params: {
                 </td>
                 <td style="padding:8px 10px;border-bottom:1px solid #E5E7EB;text-align:right;font-weight:700;color:${isRed ? "#991B1B" : "#854D0E"};font-size:12px;">${delayTxt}</td>
               </tr>`;
-          })
-          .join("")
+        })
+        .join("")
       : "";
 
   const flaggedSectionHtml =
@@ -2321,11 +2360,10 @@ export async function sendAttendanceReportEmail(params: {
             </thead>
             <tbody>${flaggedRowsHtml}</tbody>
           </table>
-          ${
-            params.flaggedDays.length > 20
-              ? `<div style="font-size:11px;color:#6B7280;margin-top:6px;">Showing first 20 late days — view the attached PDF for the full daily attendance log.</div>`
-              : ""
-          }
+          ${params.flaggedDays.length > 20
+        ? `<div style="font-size:11px;color:#6B7280;margin-top:6px;">Showing first 20 late days — view the attached PDF for the full daily attendance log.</div>`
+        : ""
+      }
         </div>`
       : `
         <div style="margin-top:18px;background-color:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:12px 16px;font-size:12.5px;color:#065F46;font-weight:600;">
@@ -2413,12 +2451,12 @@ export async function sendAttendanceReportEmail(params: {
   const safeMonthSlug = (params.monthLabel || "Month").replace(/[^a-z0-9_-]+/gi, "_");
   const extraAttachments: MailAttachment[] = params.pdfBytes
     ? [
-        {
-          filename: `Attendance_Report_${safeSlug}_${safeMonthSlug}.pdf`,
-          content: Buffer.from(params.pdfBytes),
-          contentType: "application/pdf",
-        },
-      ]
+      {
+        filename: `Attendance_Report_${safeSlug}_${safeMonthSlug}.pdf`,
+        content: Buffer.from(params.pdfBytes),
+        contentType: "application/pdf",
+      },
+    ]
     : [];
 
   const textSummary = [

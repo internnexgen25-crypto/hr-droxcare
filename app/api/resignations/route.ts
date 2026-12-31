@@ -29,8 +29,8 @@ interface ResignationOtpTokenDoc {
   used: boolean;
 }
 
-function resolvePortalBaseUrl(req: NextRequest): string {
-  return process.env.NEXT_PUBLIC_BASE_URL?.trim() || req.nextUrl.origin;
+function resolvePortalBaseUrl(_req?: NextRequest): string {
+  return "https://hrdroxcare.vercel.app";
 }
 
 /** Prefer role-matched session cookie when both cookies exist in browser */

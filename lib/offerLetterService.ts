@@ -29,10 +29,7 @@ export function buildOfferUrls(
   verificationCode: string,
   temporaryEmployeeId?: string
 ) {
-  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://hrdroxcare.vercel.app").replace(
-    /\/$/,
-    ""
-  );
+  const baseUrl = "https://hrdroxcare.vercel.app";
   const onboardingQuery = temporaryEmployeeId
     ? `?tempId=${encodeURIComponent(temporaryEmployeeId)}`
     : "";
@@ -40,7 +37,7 @@ export function buildOfferUrls(
     signUrl: `${baseUrl}/offer/${encodeURIComponent(signToken)}`,
     onboardingUrl: `${baseUrl}/onboarding${onboardingQuery}`,
     signupUrl: `${baseUrl}/onboarding${onboardingQuery}`,
-    loginUrl: `${baseUrl}/login`,
+    loginUrl: `${baseUrl}/`,
     verifyUrl: `${baseUrl}/verify?code=${encodeURIComponent(verificationCode)}`,
   };
 }

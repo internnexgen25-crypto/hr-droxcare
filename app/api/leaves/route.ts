@@ -378,11 +378,7 @@ export async function POST(req: NextRequest) {
           .filter(Boolean);
         const adminEmail = activeAdminEmails.join(", ");
 
-        const baseUrl = process.env.NEXT_PUBLIC_BASE_URL
-          ? process.env.NEXT_PUBLIC_BASE_URL
-          : process.env.VERCEL_URL
-            ? `https://${process.env.VERCEL_URL}`
-            : req.nextUrl.origin;
+        const baseUrl = "https://hrdroxcare.vercel.app";
 
         emailSent = await notifyAdminAboutLeaveRequest(
           { ...{ status: "pending", postedOn, year, leaveType: effectiveLeaveType, id }, fromDate, toDate, reason, userId } as LeaveRequest & { id: string },

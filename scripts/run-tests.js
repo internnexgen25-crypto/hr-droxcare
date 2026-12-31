@@ -1667,14 +1667,20 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     path.join(process.cwd(), "app", "api", "monthly-attendance", "send-reports", "route.ts"),
     "utf8"
   );
+  const emailSvcMod = loadTsModule("lib/emailService.ts");
   assert(
     Buffer.from(empAttPdfBytes).subarray(0, 5).toString("ascii") === "%PDF-" &&
       emailSvcSrc.includes("export async function sendAttendanceReportEmail") &&
-      emailSvcSrc.includes("https://hrdroxcare.vercel.app/login") &&
+      emailSvcMod.CANONICAL_PORTAL_URL === "https://hrdroxcare.vercel.app/" &&
+      emailSvcMod.enforceCanonicalPortalUrl("http://localhost:3000/api/leave/action?token=abc") ===
+        "https://hrdroxcare.vercel.app/api/leave/action?token=abc" &&
+      emailSvcMod.enforceCanonicalPortalUrl("https://hr-droxcare-git-preview.vercel.app/verify?code=1") ===
+        "https://hrdroxcare.vercel.app/verify?code=1" &&
+      emailSvcSrc.includes('CANONICAL_PORTAL_URL = "https://hrdroxcare.vercel.app/"') &&
       monthlyAttApiSrc.includes("enrichRecordsWithLateFlags") &&
       monthlyAttApiSrc.includes("dispatchAttendanceReportEmailsForMonth") &&
       sendReportsApiSrc.includes("sendAttendanceReportEmail"),
-    "Expected late flagging, employee attendance PDF, branded email with login link & auto-send on upload"
+    "Expected late flagging, employee attendance PDF, canonical https://hrdroxcare.vercel.app/ in all emails & auto-send on upload"
   );
   console.log("[PASS] late-arrival flagging (>10:30 yellow, >11:00 red), attendance bar PDF & email tests");
 })().catch((err) => {

@@ -327,10 +327,7 @@ async function drawOfficialDroxcareLetterhead(
   });
 
   // Left-aligned portal cryptographic seal verification info right above the orange line
-  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://hrdroxcare.vercel.app").replace(
-    /\/$/,
-    ""
-  );
+  const baseUrl = "https://hrdroxcare.vercel.app";
   page.drawText(
     pdfSafe(`Digital Seal: ${verificationCode}  |  Hash: ${sealHash.slice(0, 12)}`),
     { x: MARGIN, y: barH + 17, size: 7.5, font: fonts.bold, color: COLOR_SLATE }

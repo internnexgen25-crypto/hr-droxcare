@@ -125,10 +125,7 @@ export async function POST(req: NextRequest) {
     };
 
     const pdfBytes = await createWarningLetterPdfBytes(record);
-    const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://hrdroxcare.vercel.app").replace(
-      /\/$/,
-      ""
-    );
+    const baseUrl = "https://hrdroxcare.vercel.app";
     const verifyUrl = `${baseUrl}/verify?code=${encodeURIComponent(verificationCode)}`;
 
     const mailRes = await sendWarningLetterEmail({

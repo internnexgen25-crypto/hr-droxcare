@@ -7,7 +7,7 @@ import {
 } from "@/lib/attendanceFlags";
 import type { AttendanceDayEntry } from "@/types/attendance";
 
-export const HRIS_PORTAL_LOGIN_URL = "https://hrdroxcare.vercel.app/login";
+export const HRIS_PORTAL_LOGIN_URL = "https://hrdroxcare.vercel.app/";
 
 export interface AttendanceReportEmployeeRow {
   employeeCode: string;
