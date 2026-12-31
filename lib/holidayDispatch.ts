@@ -9,6 +9,7 @@ import {
   formatHolidayDateDisplay,
   getTomorrowDateStr,
   HOLIDAY_REMINDER_TIMEZONE,
+  isHolidayReminderWindowReached,
 } from "@/lib/holidayScheduleUtils";
 import type { Policies, User } from "@/lib/types";
 
@@ -157,7 +158,11 @@ export async function runTomorrowHolidayReminderCheck(options?: {
   }
 
   const logDocId = `holiday_${tomorrowDateStr}`;
-  const existingLog = await getDoc<{ sent?: boolean }>("holidayReminderLogs", logDocId);
+  const existingLog = await getDoc<{ sent?: boolean; inProgress?: boolean; startedAt?: string }>(
+    "holidayReminderLogs",
+    logDocId,
+    true
+  );
   if (!force && existingLog?.sent) {
     return {
       success: true,
@@ -171,6 +176,29 @@ export async function runTomorrowHolidayReminderCheck(options?: {
       message: `Tomorrow holiday reminder already sent for ${holiday.formattedDate}.`,
     };
   }
+  if (!force && existingLog?.inProgress && existingLog.startedAt) {
+    const ageMs = Date.now() - new Date(existingLog.startedAt).getTime();
+    if (!Number.isNaN(ageMs) && ageMs < 4 * 60_000) {
+      return {
+        success: true,
+        tomorrowDateStr,
+        isHoliday: true,
+        skippedAlreadySent: true,
+        holidayKind: holiday.holidayKind,
+        holidayTitle: holiday.holidayTitle,
+        sentCount: 0,
+        failedCount: 0,
+        message: `Holiday reminder dispatch for ${holiday.formattedDate} is already in progress.`,
+      };
+    }
+  }
+
+  await updateDoc("holidayReminderLogs", logDocId, {
+    dateStr: tomorrowDateStr,
+    inProgress: true,
+    startedAt: new Date().toISOString(),
+    triggerSource,
+  });
 
   const recipients = await getRoutableRecipients();
   let sentCount = 0;
@@ -189,19 +217,18 @@ export async function runTomorrowHolidayReminderCheck(options?: {
     else failedCount += 1;
   }
 
-  if (sentCount > 0 || recipients.length === 0) {
-    await updateDoc("holidayReminderLogs", logDocId, {
-      dateStr: tomorrowDateStr,
-      formattedDate: holiday.formattedDate,
-      holidayKind: holiday.holidayKind,
-      holidayTitle: holiday.holidayTitle || "",
-      sent: sentCount > 0,
-      sentCount,
-      failedCount,
-      triggerSource,
-      sentAt: new Date().toISOString(),
-    });
-  }
+  await updateDoc("holidayReminderLogs", logDocId, {
+    dateStr: tomorrowDateStr,
+    formattedDate: holiday.formattedDate,
+    holidayKind: holiday.holidayKind,
+    holidayTitle: holiday.holidayTitle || "",
+    inProgress: false,
+    sent: sentCount > 0 || recipients.length === 0,
+    sentCount,
+    failedCount,
+    triggerSource,
+    sentAt: new Date().toISOString(),
+  });
 
   await recordAuditLog({
     editorId: triggerSource === "cron" ? "system-cron" : "admin",
@@ -224,5 +251,52 @@ export async function runTomorrowHolidayReminderCheck(options?: {
     sentCount,
     failedCount,
     message: `Sent tomorrow's holiday reminder (${holiday.formattedDate}) to ${sentCount}/${recipients.length} team member(s).`,
+  };
+}
+
+/**
+ * Idempotent 5:00 PM IST catch-up for tomorrow's holiday reminder.
+ * Ensures even if Vercel serverless slept past 5:00 PM IST or cron jitter occurred,
+ * the next keep-alive / page request sends tomorrow's holiday email once cleanly.
+ */
+export async function ensureDueTomorrowHolidayReminder(options?: {
+  referenceDate?: Date;
+}): Promise<{ triggered: boolean; result?: HolidayReminderResult; reason: string }> {
+  const refDate = options?.referenceDate ?? new Date();
+  if (!isHolidayReminderWindowReached(refDate, HOLIDAY_REMINDER_TIMEZONE)) {
+    return {
+      triggered: false,
+      reason: "Today's 5:00 PM IST holiday reminder window not reached yet.",
+    };
+  }
+
+  const tomorrowDateStr = getTomorrowDateStr(refDate, HOLIDAY_REMINDER_TIMEZONE);
+  const policies = await getDoc<Policies>("policies", "default", true);
+  const holiday = findHolidayOnDate(tomorrowDateStr, policies);
+  if (!holiday) {
+    return {
+      triggered: false,
+      reason: `No holiday tomorrow (${tomorrowDateStr}).`,
+    };
+  }
+
+  const logDocId = `holiday_${tomorrowDateStr}`;
+  const existingLog = await getDoc<{ sent?: boolean }>("holidayReminderLogs", logDocId, true);
+  if (existingLog?.sent) {
+    return {
+      triggered: false,
+      reason: `Tomorrow holiday reminder (${tomorrowDateStr}) already sent.`,
+    };
+  }
+
+  const result = await runTomorrowHolidayReminderCheck({
+    referenceDate: refDate,
+    force: false,
+    triggerSource: "cron",
+  });
+  return {
+    triggered: result.sentCount > 0,
+    result,
+    reason: result.message,
   };
 }

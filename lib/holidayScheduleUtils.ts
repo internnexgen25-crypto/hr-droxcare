@@ -10,6 +10,36 @@ import type { Policies } from "@/lib/types";
 export const HOLIDAY_REMINDER_CRON_EXPRESSION = "0 17 * * *";
 export const HOLIDAY_REMINDER_VERCEL_CRON_UTC = "30 11 * * *";
 export const HOLIDAY_REMINDER_TIMEZONE = "Asia/Kolkata";
+export const HOLIDAY_REMINDER_HOUR = 17;
+export const HOLIDAY_REMINDER_MINUTE = 0;
+
+/**
+ * Return true once today's 5:00 PM IST (17:00) holiday-reminder window has arrived.
+ */
+export function isHolidayReminderWindowReached(
+  referenceDate: Date = new Date(),
+  timeZone: string = HOLIDAY_REMINDER_TIMEZONE
+): boolean {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hour: "numeric",
+      minute: "numeric",
+      hour12: false,
+    }).formatToParts(referenceDate);
+    const rawHour = Number(parts.find((p) => p.type === "hour")?.value);
+    const minute = Number(parts.find((p) => p.type === "minute")?.value);
+    const hour = rawHour === 24 ? 0 : rawHour;
+    if (Number.isFinite(hour) && Number.isFinite(minute)) {
+      return hour > HOLIDAY_REMINDER_HOUR || (hour === HOLIDAY_REMINDER_HOUR && minute >= HOLIDAY_REMINDER_MINUTE);
+    }
+  } catch {
+    // Fallback below
+  }
+  const h = referenceDate.getHours();
+  const m = referenceDate.getMinutes();
+  return h > HOLIDAY_REMINDER_HOUR || (h === HOLIDAY_REMINDER_HOUR && m >= HOLIDAY_REMINDER_MINUTE);
+}
 
 export function formatHolidayDateDisplay(dateStr: string): string {
   const d = new Date(`${String(dateStr).trim().slice(0, 10)}T00:00:00`);

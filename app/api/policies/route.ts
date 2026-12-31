@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDoc, updateDoc } from "@/lib/localdb";
 import { requireAdmin, requireAuth } from "@/lib/authServer";
 import { notifyAllAboutCompanyHolidayChange } from "@/lib/holidayDispatch";
+import { runDueScheduledCatchups } from "@/lib/scheduledCatchup";
 
 export const maxDuration = 60;
 
@@ -10,6 +11,8 @@ export async function GET(req: NextRequest) {
   try {
     const auth = await requireAuth(req);
     if (auth.error) return auth.error;
+    // Non-blocking throttled 5:00 PM IST catch-up whenever active HRIS traffic arrives
+    void runDueScheduledCatchups().catch(() => {});
     const policies = await getDoc<{
       bankHolidays: string[];
       companyHolidays: string[];

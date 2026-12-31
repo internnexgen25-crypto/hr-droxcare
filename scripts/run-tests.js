@@ -1683,6 +1683,42 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     "Expected late flagging, employee attendance PDF, canonical https://hrdroxcare.vercel.app/ in all emails & auto-send on upload"
   );
   console.log("[PASS] late-arrival flagging (>10:30 yellow, >11:00 red), attendance bar PDF & email tests");
+
+  // 38. 5:00 PM IST holiday reminder window, New Year's Day (Jan 1) & anti-sleep catch-up tests
+  const holidaySched = loadTsModule("lib/holidayScheduleUtils.ts");
+  assert.strictEqual(
+    holidaySched.isHolidayReminderWindowReached(new Date("2026-12-31T11:29:00.000Z"), "Asia/Kolkata"),
+    false
+  );
+  assert.strictEqual(
+    holidaySched.isHolidayReminderWindowReached(new Date("2026-12-31T11:30:00.000Z"), "Asia/Kolkata"),
+    true
+  );
+  assert.strictEqual(
+    holidaySched.isHolidayReminderWindowReached(new Date("2026-12-31T14:00:00.000Z"), "Asia/Kolkata"),
+    true
+  );
+  const dec31Tomorrow = holidaySched.getTomorrowDateStr(new Date("2026-12-31T11:30:00.000Z"), "Asia/Kolkata");
+  assert.strictEqual(dec31Tomorrow, "2027-01-01");
+  const jan1Holiday = holidaySched.findHolidayOnDate(dec31Tomorrow, null);
+  assert(
+    jan1Holiday && jan1Holiday.holidayKind === "Bank Holiday" && /New Year/i.test(jan1Holiday.holidayTitle || ""),
+    "Expected Jan 1 to be recognized automatically as New Year's Day Bank Holiday"
+  );
+  const healthRouteSrc = fs.readFileSync(path.join(process.cwd(), "app", "api", "health", "route.ts"), "utf8");
+  const catchupSvcSrc = fs.readFileSync(path.join(process.cwd(), "lib", "scheduledCatchup.ts"), "utf8");
+  const wfSrc = fs.readFileSync(
+    path.join(process.cwd(), ".github", "workflows", "keep-alive-and-cron.yml"),
+    "utf8"
+  );
+  assert(
+    healthRouteSrc.includes("runDueScheduledCatchups") &&
+      catchupSvcSrc.includes("ensureDueTomorrowHolidayReminder") &&
+      catchupSvcSrc.includes("ensureDueMonthlyPayslipAutoDispatch") &&
+      wfSrc.includes("https://hrdroxcare.vercel.app/api/health"),
+    "Expected /api/health keep-alive, 5 PM catch-up service & GitHub Actions keep-alive workflow"
+  );
+  console.log("[PASS] 5:00 PM IST holiday reminder window, New Year's Day & keep-alive catch-up tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

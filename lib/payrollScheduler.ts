@@ -13,7 +13,10 @@ import {
   getPreviousPayrollMonth,
   isScheduledAutoPayslipWindowReached,
 } from "@/lib/payslipScheduleUtils";
-import { runTomorrowHolidayReminderCheck } from "@/lib/holidayDispatch";
+import {
+  ensureDueTomorrowHolidayReminder,
+  runTomorrowHolidayReminderCheck,
+} from "@/lib/holidayDispatch";
 import { syncScheduledResignations } from "@/lib/resignationService";
 import {
   HOLIDAY_REMINDER_CRON_EXPRESSION,
@@ -302,14 +305,30 @@ export function startPayrollScheduler(): boolean {
 
     console.log("[Payroll Scheduler] Scheduler started successfully");
 
-    // Catch up cleanly if server started/restarted after 5:00 PM IST on >= 5th of month
+    // Catch up cleanly if server started/restarted after 5:00 PM IST on >= 5th of month or holiday eve
     const catchupTimer = setTimeout(() => {
-      void ensureDueMonthlyPayslipAutoDispatch().catch((err) => {
+      void Promise.all([
+        ensureDueMonthlyPayslipAutoDispatch(),
+        ensureDueTomorrowHolidayReminder(),
+      ]).catch((err) => {
         console.warn("[Payroll Scheduler] Startup catch-up warning:", err);
       });
     }, 3000);
     if (typeof catchupTimer.unref === "function") {
       catchupTimer.unref();
+    }
+
+    // Periodic safety sweep every 15 minutes so local sleep/hibernate recovery never misses 5 PM
+    const keepaliveInterval = setInterval(() => {
+      void Promise.all([
+        ensureDueMonthlyPayslipAutoDispatch(),
+        ensureDueTomorrowHolidayReminder(),
+      ]).catch((err) => {
+        console.warn("[Payroll Scheduler] Periodic sweep warning:", err);
+      });
+    }, 15 * 60_000);
+    if (typeof keepaliveInterval.unref === "function") {
+      keepaliveInterval.unref();
     }
 
     return true;
