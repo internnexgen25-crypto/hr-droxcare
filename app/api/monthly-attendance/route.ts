@@ -3,11 +3,11 @@ import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import { getCollection, getDoc, updateDoc, deleteDoc } from "@/lib/localdb";
 import { isPredefinedBankHoliday } from "@/lib/bankHolidays";
-import { computeCountsFromDaily, mergeNormalizedAttendanceRecords, normalizeAttendanceName } from "@/lib/attendanceCount";
+import { computeCountsFromDaily, isValidAttendanceEmployeeRow, mergeNormalizedAttendanceRecords, normalizeAttendanceName } from "@/lib/attendanceCount";
 import { annotateDailyWithFlags, computeAttendanceFlagSummary } from "@/lib/attendanceFlags";
 import { createEmployeeMonthlyAttendancePdfBytes } from "@/lib/attendanceReportPdf";
 import { sendAttendanceReportEmail } from "@/lib/emailService";
-import { resolveConfiguredEmployeeEmail } from "@/lib/salaryBreakdown";
+import { DIRECT_PAYSLIP_EMPLOYEES, HARDCODED_SALARY_CONFIG, resolveConfiguredEmployeeEmail } from "@/lib/salaryBreakdown";
 import { savePayslipsForMonth, type PayrollAttendanceRecord, type PayrollUser } from "@/lib/payroll";
 import { generateMonthlyPayroll } from "@/lib/payrollService";
 import { requireAdmin, requireAuth } from "@/lib/authServer";
@@ -110,8 +110,33 @@ function readDroxcareLogoBytes(): Uint8Array | null {
   return null;
 }
 
-function enrichRecordsWithLateFlags(records: AttRecord[], monthLabel = ""): AttRecord[] {
-  const merged = mergeNormalizedAttendanceRecords(records, monthLabel);
+function buildAllowedAttendanceNameSet(users?: UserDoc[]): Set<string> | undefined {
+  if (!Array.isArray(users) || users.length === 0) return undefined;
+  const set = new Set<string>();
+  for (const u of users) {
+    if (u?.name) set.add(normalizeAttendanceName(u.name));
+  }
+  for (const key of Object.keys(HARDCODED_SALARY_CONFIG)) {
+    set.add(normalizeAttendanceName(key));
+  }
+  for (const key of DIRECT_PAYSLIP_EMPLOYEES) {
+    set.add(normalizeAttendanceName(key));
+  }
+  return set;
+}
+
+function enrichRecordsWithLateFlags(
+  records: AttRecord[],
+  monthLabel = "",
+  allowedNames?: Set<string>
+): AttRecord[] {
+  const validOnly = records.filter((rec) =>
+    isValidAttendanceEmployeeRow(
+      { employeeName: rec.employeeName, employeeCode: rec.employeeCode },
+      allowedNames
+    )
+  );
+  const merged = mergeNormalizedAttendanceRecords(validOnly, monthLabel);
   return merged.map((rec) => {
     const annotatedDaily = Array.isArray(rec.daily) ? annotateDailyWithFlags(rec.daily) : undefined;
     const summary = computeAttendanceFlagSummary({
@@ -413,11 +438,15 @@ export async function GET(req: NextRequest) {
     const auth = await requireAuth(req);
     if (auth.error) return auth.error;
     const fresh = new URL(req.url).searchParams.get("fresh") === "1";
-    const docs = await getCollection<{ id: string; monthLabel?: string; records?: AttRecord[] }>(
-      "monthlyAttendance",
-      undefined,
-      fresh
-    );
+    const [docs, users] = await Promise.all([
+      getCollection<{ id: string; monthLabel?: string; records?: AttRecord[] }>(
+        "monthlyAttendance",
+        undefined,
+        fresh
+      ),
+      getCollection<UserDoc>("users", undefined, fresh),
+    ]);
+    const allowedNames = buildAllowedAttendanceNameSet(users);
     docs.sort((a, b) => {
       const ta = new Date("01 " + String(a.monthLabel ?? ""));
       const tb = new Date("01 " + String(b.monthLabel ?? ""));
@@ -426,7 +455,15 @@ export async function GET(req: NextRequest) {
     const normalizedDocs = docs.map((d) => ({
       ...d,
       records: Array.isArray(d.records)
-        ? mergeNormalizedAttendanceRecords(d.records, String(d.monthLabel ?? ""))
+        ? mergeNormalizedAttendanceRecords(
+            d.records.filter((r) =>
+              isValidAttendanceEmployeeRow(
+                { employeeName: r.employeeName, employeeCode: r.employeeCode },
+                allowedNames
+              )
+            ),
+            String(d.monthLabel ?? "")
+          )
         : [],
     }));
     return NextResponse.json({ months: normalizedDocs }, { status: 200 });
@@ -480,17 +517,24 @@ export async function POST(req: NextRequest) {
     if (typeof policiesDoc?.pfRate === "number") payrollConfig.pfRate = policiesDoc.pfRate;
     if (typeof policiesDoc?.taxRate === "number") payrollConfig.taxRate = policiesDoc.taxRate;
 
+    const allowedNames = buildAllowedAttendanceNameSet(users);
     const adjustedRecords = enrichRecordsWithLateFlags(
       reconcileMonthRecords({
         monthLabel,
-        records: records as AttRecord[],
+        records: (records as AttRecord[]).filter((r) =>
+          isValidAttendanceEmployeeRow(
+            { employeeName: r.employeeName, employeeCode: r.employeeCode },
+            allowedNames
+          )
+        ),
         userNameById,
         leaves,
         wfhRequests,
         bankHolidays,
         companyHolidays,
       }),
-      monthLabel
+      monthLabel,
+      allowedNames
     );
 
     const docId = toDocId(monthLabel);
@@ -588,19 +632,26 @@ export async function PATCH(req: NextRequest) {
       ? months.filter((m) => m.monthLabel === targetMonthLabel)
       : months;
 
+    const allowedNames = buildAllowedAttendanceNameSet(users);
     let updatedMonths = 0;
     for (const m of toProcess) {
       const reconciled = enrichRecordsWithLateFlags(
         reconcileMonthRecords({
           monthLabel: m.monthLabel,
-          records: m.records ?? [],
+          records: (m.records ?? []).filter((r) =>
+            isValidAttendanceEmployeeRow(
+              { employeeName: r.employeeName, employeeCode: r.employeeCode },
+              allowedNames
+            )
+          ),
           userNameById,
           leaves,
           wfhRequests,
           bankHolidays,
           companyHolidays,
         }),
-        m.monthLabel
+        m.monthLabel,
+        allowedNames
       );
       await updateDoc("monthlyAttendance", m.id, { records: reconciled });
       await savePayslipsForMonth(

@@ -276,6 +276,7 @@ export async function POST(req: NextRequest) {
       const result = await materializeApprovedEmployeeFromOffer({
         offer,
         approverName: auth.user.name || KRUNAL_SIGNATORY_NAME,
+        overrideEmployeeCode: body.employeeCode ? String(body.employeeCode).trim() : undefined,
       });
 
       return NextResponse.json(

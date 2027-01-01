@@ -271,7 +271,7 @@ export async function ensureDueTomorrowHolidayReminder(options?: {
   }
 
   const tomorrowDateStr = getTomorrowDateStr(refDate, HOLIDAY_REMINDER_TIMEZONE);
-  const policies = await getDoc<Policies>("policies", "default", true);
+  const policies = await getDoc<Policies>("policies", "default");
   const holiday = findHolidayOnDate(tomorrowDateStr, policies);
   if (!holiday) {
     return {
@@ -281,7 +281,7 @@ export async function ensureDueTomorrowHolidayReminder(options?: {
   }
 
   const logDocId = `holiday_${tomorrowDateStr}`;
-  const existingLog = await getDoc<{ sent?: boolean }>("holidayReminderLogs", logDocId, true);
+  const existingLog = await getDoc<{ sent?: boolean }>("holidayReminderLogs", logDocId);
   if (existingLog?.sent) {
     return {
       triggered: false,

@@ -33,12 +33,12 @@ import { parseAttendanceFile } from "@/utils/attendanceParser";
 import type { PayslipMonthGroup, PayslipRecord } from "@/lib/payroll";
 import { mapPayslipRecordToPdfInput } from "@/lib/payslipMapping";
 import { DEFAULT_PAYROLL_CONFIG } from "@/lib/payrollConfig";
-import { getEmployeeSalarySummary, resolveConfiguredEmployeeEmail, resolveEmployeeInHandSalary, scaleSalaryComponents } from "@/lib/salaryBreakdown";
+import { DIRECT_PAYSLIP_EMPLOYEES, HARDCODED_SALARY_CONFIG, getEmployeeSalarySummary, resolveConfiguredEmployeeEmail, resolveEmployeeInHandSalary, scaleSalaryComponents } from "@/lib/salaryBreakdown";
 import { sortAndFilterBySearch } from "@/lib/searchSort";
 import { calculateEmployeeLeaveStats } from "@/lib/leaveCalculation";
 import { createEmployeeReportPdfBytes } from "@/lib/employeeReportPdf";
 import { createMonthlyAttendanceReportPdfBytes, fetchPublicAssetBytes } from "@/lib/attendanceReportPdf";
-import { computeCountsFromDaily, mergeNormalizedAttendanceRecords, normalizeAttendanceName, safeLeavesCount } from "@/lib/attendanceCount";
+import { computeCountsFromDaily, isValidAttendanceEmployeeRow, mergeNormalizedAttendanceRecords, normalizeAttendanceName, safeLeavesCount } from "@/lib/attendanceCount";
 import { computeAttendanceFlagSummary } from "@/lib/attendanceFlags";
 import { getNextAutoPayslipScheduleLabel } from "@/lib/payslipScheduleUtils";
 import { formatHolidayDateDisplay } from "@/lib/holidayScheduleUtils";
@@ -115,6 +115,7 @@ const KNOWN_EXISTING_STAFF = new Set([
   "jinansh shah",
   "kamlesh dwarkadas muni",
   "devarsh kamlesh muni",
+  "jash bharat chothani",
   "intern@employee",
   "intern admin",
 ]);
@@ -139,7 +140,10 @@ function getLeaveLimit(emp: { totalLeaves?: number } | null | undefined, policie
 }
 
 function mergeAttendanceRecords(records: AttRec[], monthLabel = ""): AttRec[] {
-  return mergeNormalizedAttendanceRecords(records, monthLabel);
+  const validOnly = (records || []).filter((r) =>
+    isValidAttendanceEmployeeRow({ employeeName: r.employeeName, employeeCode: r.employeeCode })
+  );
+  return mergeNormalizedAttendanceRecords(validOnly, monthLabel);
 }
 
 function generateAllMonths(uploaded: { monthLabel: string }[]): string[] {
@@ -2034,12 +2038,22 @@ export default function AdminPage() {
         }))
       );
       
+      const allowedEmployeeNames = Array.from(
+        new Set([
+          ...employees.map((u) => u.name || ""),
+          ...Array.from(KNOWN_EXISTING_STAFF),
+          ...Object.keys(HARDCODED_SALARY_CONFIG),
+          ...DIRECT_PAYSLIP_EMPLOYEES,
+        ])
+      ).filter(Boolean);
+
       const result = await parseAttendanceFile(file, {
         bankHolidays: policies?.bankHolidays ?? [],
         companyHolidays: policies?.companyHolidays ?? [],
         approvedLeaves,
         approvedWfhs,
         manualOverrides,
+        allowedEmployeeNames,
       });
       if (result.records.length === 0) {
         setAttendanceUploadMsg({ type: "error", text: "No employee records found in the file. Please check the format." });
@@ -2501,8 +2515,8 @@ export default function AdminPage() {
       for (const r of m.records || []) {
         const norm = normalizeName(r.employeeName || "");
         if (!norm) continue;
-        // Skip numeric placeholders (e.g. "25", "31") or single/double char artifacts
-        if (/^\d+$/.test(norm) || norm.length <= 2) continue;
+        // Skip non-employee eSSL rows (e.g. "25", "31", "Kavita", "Kartika", "Safiya", "Rahul")
+        if (!isValidAttendanceEmployeeRow({ employeeName: r.employeeName, employeeCode: r.employeeCode })) continue;
         // Skip registered users and known existing/historical staff
         if (registeredNames.has(norm) || KNOWN_EXISTING_STAFF.has(norm)) continue;
 

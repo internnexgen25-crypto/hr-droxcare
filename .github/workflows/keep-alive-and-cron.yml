@@ -2,15 +2,16 @@ name: Keep Server Awake & Trigger 5 PM IST Automated Emails
 
 on:
   schedule:
-    # Keep Vercel warm & trigger idempotent 5:00 PM IST holiday/payslip catch-ups every 10 minutes
-    - cron: "*/10 * * * *"
+    # Targeted triggers right around 5:00 PM IST (11:30 UTC) to stay well within Firestore free-tier daily quota
+    - cron: "25,35,50 11 * * *"
+    - cron: "10 12 * * *"
   workflow_dispatch:
 
 jobs:
   keepalive-and-5pm-trigger:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping /api/health (keep server awake + run idempotent 5 PM IST checks)
+      - name: Ping /api/health (wake server + run idempotent 5 PM IST checks)
         run: |
           echo "Pinging https://hrdroxcare.vercel.app/api/health ..."
           curl -fsSL --max-time 55 "https://hrdroxcare.vercel.app/api/health"

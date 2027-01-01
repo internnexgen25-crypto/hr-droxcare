@@ -184,10 +184,15 @@ export async function ensureDueMonthlyPayslipAutoDispatch(options?: {
     }
   }
 
-  if (existingRun && (existingRun.sentCount ?? 0) > 0 && (existingRun.failedCount ?? 0) === 0) {
+  if (
+    existingRun &&
+    existingRun.inProgress === false &&
+    ((existingRun.sentCount ?? 0) > 0 || (existingRun.skippedCount ?? 0) > 0) &&
+    (existingRun.failedCount ?? 0) === 0
+  ) {
     return {
       triggered: false,
-      reason: `${target.monthLabel} payslips were already dispatched (${existingRun.sentCount} sent).`,
+      reason: `${target.monthLabel} payslips were already dispatched (${existingRun.sentCount ?? 0} sent, ${existingRun.skippedCount ?? 0} skipped).`,
     };
   }
 

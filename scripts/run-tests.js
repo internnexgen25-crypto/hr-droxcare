@@ -1756,6 +1756,31 @@ console.log("[PASS] leave quota & exhaustion capping tests");
   assert.strictEqual(mergedDharam[0].employeeName, "DHARAM MEHRA");
   assert.strictEqual(salBreakdownMod.resolveConfiguredEmployeeEmail("AKSHAY PARAKH"), "akshayparakh1988@gmail.com");
   console.log("[PASS] Dharam / Dharam Mehera -> DHARAM MEHRA alias merge & Akshay Parakh email fallback tests");
+
+  // 40. eSSL non-employee filtering & Jash Bharat Chothani Intern configuration tests
+  for (const excluded of ["25", "31", "Kavita", "Kartika", "Safiya", "Rahul", "Total", "X"]) {
+    assert.strictEqual(
+      attCountMod.isValidAttendanceEmployeeRow({ employeeCode: excluded, employeeName: excluded }),
+      false,
+      `Expected '${excluded}' to be excluded as non-employee eSSL row`
+    );
+  }
+  assert.strictEqual(
+    attCountMod.isValidAttendanceEmployeeRow({ employeeCode: "7", employeeName: "Jash Bharat Chothani" }),
+    true
+  );
+  assert.strictEqual(
+    attCountMod.isValidAttendanceEmployeeRow({ employeeCode: "25", employeeName: "PRALHAD" }),
+    true
+  );
+  assert.strictEqual(attCountMod.NON_EMPLOYEE_ESSL_NAMES.has("kavita"), true);
+  assert.strictEqual(attCountMod.NON_EMPLOYEE_ESSL_NAMES.has("31"), true);
+  const jashCfg = salBreakdownMod.HARDCODED_SALARY_CONFIG["Jash Bharat Chothani"];
+  assert.ok(jashCfg, "Expected Jash Bharat Chothani in HARDCODED_SALARY_CONFIG");
+  assert.strictEqual(jashCfg.employmentType, "intern");
+  assert.strictEqual(jashCfg.basic, 1500);
+  assert.strictEqual(jashCfg.email, "jashthakkar77@gmail.com");
+  console.log("[PASS] eSSL non-employee filtering & Jash Intern config tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

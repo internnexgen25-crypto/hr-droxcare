@@ -77,6 +77,7 @@ export const HARDCODED_SALARY_CONFIG: Record<string, MasterSalaryConfig> = {
   "Yash Parmar": { basic: 1500, hra: 0, other: 0, doj: "-", designation: "software developers", department: "-", bankAccount: "25320100048258", ifscCode: "BARB0BHAEAS" },
   "Neel Chothani": { basic: 1500, hra: 0, other: 0, doj: "-", designation: "software developers", department: "-", bankAccount: "07120100049607", ifscCode: "BARB0DAHISA" },
   "Jinansh Shah": { basic: 1500, hra: 0, other: 0, doj: "-", designation: "software developers", department: "-", bankAccount: "159320775550", ifscCode: "INDB0001027" },
+  "Jash Bharat Chothani": { basic: 1500, hra: 0, other: 0, doj: "2026-12-01", designation: "Full Stack Developer", department: "Nexgen", employmentType: "intern", email: "jashthakkar77@gmail.com" },
   "Kamlesh Dwarkadas Muni": { basic: 55519, hra: 0, other: 0, doj: "-", designation: "Rent", department: "-", bankAccount: "00471000026380", ifscCode: "HDFC0000047" },
   "Devarsh Kamlesh Muni": { basic: 55519, hra: 0, other: 0, doj: "-", designation: "Rent", department: "-", bankAccount: "50100364793760", ifscCode: "HDFC0000322" },
 };

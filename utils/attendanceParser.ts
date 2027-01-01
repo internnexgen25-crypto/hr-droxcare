@@ -1,7 +1,7 @@
 import * as XLSX from "xlsx";
 import { AttendanceDayEntry, AttendanceRecord, MonthlyAttendanceData } from "@/types/attendance";
 import { isPredefinedBankHoliday } from "@/lib/bankHolidays";
-import { computeCountsFromDaily, normalizeAttendanceName } from "@/lib/attendanceCount";
+import { computeCountsFromDaily, isValidAttendanceEmployeeRow, normalizeAttendanceName } from "@/lib/attendanceCount";
 import { annotateDailyWithFlags, computeAttendanceFlagSummary } from "@/lib/attendanceFlags";
 
 // The parser dynamically locates summary columns by reading the header row (row index 9).
@@ -195,6 +195,7 @@ export function parseAttendanceFile(
     approvedLeaves?: Array<{ employeeName: string; fromDate: string; toDate: string }>;
     approvedWfhs?: Array<{ employeeName: string; fromDate: string; toDate: string }>;
     manualOverrides?: Array<{ monthLabel: string; employeeName: string; daily: AttendanceDayEntry[] }>;
+    allowedEmployeeNames?: string[];
   }
 ): Promise<Omit<MonthlyAttendanceData, "fileName">> {
   return new Promise((resolve, reject) => {
@@ -261,12 +262,27 @@ export function parseAttendanceFile(
         const approvedLeaves = options?.approvedLeaves ?? [];
         const approvedWfhs = options?.approvedWfhs ?? [];
         const manualOverrides = options?.manualOverrides ?? [];
+        const allowedNormalizedSet =
+          Array.isArray(options?.allowedEmployeeNames) && options.allowedEmployeeNames.length > 0
+            ? new Set(
+                options.allowedEmployeeNames
+                  .map((n) => normalizeAttendanceName(String(n || "")))
+                  .filter(Boolean)
+              )
+            : undefined;
         const daysInMonth = monthInfo
           ? new Date(monthInfo.year, monthInfo.monthIndex + 1, 0).getDate()
           : 31;
 
         const records: AttendanceRecord[] = dataRows
-          .filter((row) => row[empCodeCol] !== "" && row[empCodeCol] !== null && row[empCodeCol] !== undefined)
+          .filter((row) => {
+            if (row[empCodeCol] === "" || row[empCodeCol] === null || row[empCodeCol] === undefined) {
+              return false;
+            }
+            const employeeCode = String(row[empCodeCol]).trim();
+            const employeeName = String(row[empNameCol] ?? "").trim();
+            return isValidAttendanceEmployeeRow({ employeeCode, employeeName }, allowedNormalizedSet);
+          })
           .map((row) => {
             const employeeName = String(row[empNameCol] ?? "").trim();
             const normalizedEmpName = normalizeAttendanceName(employeeName);

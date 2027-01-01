@@ -369,6 +369,7 @@ export async function createAndSendOfferLetterForUser(params: {
 export async function materializeApprovedEmployeeFromOffer(params: {
   offer: OfferLetterRecord;
   approverName?: string;
+  overrideEmployeeCode?: string;
 }): Promise<{
   updatedOffer: OfferLetterRecord;
   activatedCredentials: {
@@ -377,7 +378,7 @@ export async function materializeApprovedEmployeeFromOffer(params: {
     employeeCode: string;
   };
 }> {
-  const { offer, approverName } = params;
+  const { offer, approverName, overrideEmployeeCode } = params;
   if (!offer.id) {
     throw new Error("Offer ID is missing.");
   }
@@ -388,7 +389,7 @@ export async function materializeApprovedEmployeeFromOffer(params: {
   const emailNorm = String(offer.employeeEmail ?? "").trim().toLowerCase();
 
   let resolvedUserId = offer.userId?.trim() || "";
-  let resolvedEmpCode = offer.employeeCode?.trim() || "";
+  let resolvedEmpCode = overrideEmployeeCode?.trim() || offer.employeeCode?.trim() || "";
 
   if (!resolvedUserId) {
     const allUsers = await getCollection<User>("users", undefined, true);
@@ -423,7 +424,7 @@ export async function materializeApprovedEmployeeFromOffer(params: {
         !resolvedEmpCode ||
         resolvedEmpCode === "—" ||
         resolvedEmpCode.toUpperCase() === "AUTO" ||
-        existingCodes.has(resolvedEmpCode.toLowerCase())
+        (!overrideEmployeeCode && existingCodes.has(resolvedEmpCode.toLowerCase()))
       ) {
         resolvedEmpCode = generateNextEmployeeCode({
           existingCodes,

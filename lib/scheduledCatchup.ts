@@ -10,7 +10,7 @@ export interface ScheduledCatchupSummary {
   payslipDispatch: { triggered: boolean; reason: string };
 }
 
-const CATCHUP_THROTTLE_MS = 2 * 60_000;
+const CATCHUP_THROTTLE_MS = 15 * 60_000;
 
 const globalCatchup = globalThis as unknown as {
   __hrScheduledCatchupLastAt?: number;

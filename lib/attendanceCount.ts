@@ -22,6 +22,41 @@ export function resolveCanonicalDisplayName(value: string): string {
   return String(value || "").trim();
 }
 
+/** Numeric biometric slot / non-employee Excel upload artifacts to exclude from attendance & employee lists. */
+export const NON_EMPLOYEE_ESSL_NAMES = new Set([
+  "25",
+  "31",
+  "kavita",
+  "kartika",
+  "safiya",
+  "rahul",
+  "total",
+  "grand total",
+  "printed",
+  "name",
+  "emp name",
+  "employee name",
+]);
+
+/**
+ * Return true if an attendance row represents a real employee/intern rather than a numeric
+ * eSSL slot artifact (e.g. "25", "31") or non-employee biometric visitor/temp row.
+ */
+export function isValidAttendanceEmployeeRow(
+  record: { employeeName?: string; employeeCode?: string },
+  allowedNormalizedNames?: Set<string>
+): boolean {
+  const rawName = String(record.employeeName ?? "").trim();
+  const norm = normalizeAttendanceName(rawName);
+  if (!norm || norm.length <= 2) return false;
+  if (/^\d+$/.test(norm)) return false;
+  if (NON_EMPLOYEE_ESSL_NAMES.has(norm)) return false;
+  if (allowedNormalizedNames && allowedNormalizedNames.size > 0) {
+    return allowedNormalizedNames.has(norm);
+  }
+  return true;
+}
+
 export function roundHalf(value: number): number {
   return Math.round((Number(value) || 0) * 2) / 2;
 }
