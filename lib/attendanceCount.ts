@@ -22,6 +22,87 @@ export function resolveCanonicalDisplayName(value: string): string {
   return String(value || "").trim();
 }
 
+export type AttendanceUserCandidate = {
+  id?: string;
+  name?: string;
+  employeeCode?: string;
+  empCode?: string;
+  role?: string;
+  isExEmployee?: boolean;
+};
+
+/** Normalize an Employee Code for matching; returns "" for blank / placeholder codes. */
+export function normalizeEmployeeCodeKey(value?: string | number | null): string {
+  const raw = String(value ?? "").trim().toUpperCase();
+  if (!raw || raw === "-" || raw === "—" || raw === "N/A" || raw === "NULL" || raw === "UNDEFINED" || raw === "AUTO") {
+    return "";
+  }
+  return raw;
+}
+
+function tokenizeAttendanceName(value: string): string[] {
+  return normalizeAttendanceName(value)
+    .replace(/[^a-z0-9@._\s]/g, " ")
+    .split(/\s+/)
+    .filter((t) => t.length >= 3);
+}
+
+/**
+ * Match an attendance row against registered Employee Portal users using
+ * EITHER same Employee Code OR Name (exact/alias or unambiguous token match).
+ * Prioritizes active non-admin employees first, then remaining users.
+ */
+export function matchAttendanceRecordToUser<T extends AttendanceUserCandidate>(
+  record: { employeeCode?: string; employeeName?: string },
+  users: T[]
+): T | null {
+  if (!Array.isArray(users) || users.length === 0) return null;
+
+  const recName = normalizeAttendanceName(String(record.employeeName ?? ""));
+  const recCode = normalizeEmployeeCodeKey(record.employeeCode);
+
+  const activeNonAdmins = users.filter((u) => !u.isExEmployee && u.role !== "admin");
+  const activeAll = users.filter((u) => !u.isExEmployee);
+  const tiers: T[][] = [activeNonAdmins, activeAll, users];
+
+  // 1. Exact normalized name / canonical alias match
+  if (recName) {
+    for (const pool of tiers) {
+      const exact = pool.find((u) => normalizeAttendanceName(String(u.name ?? "")) === recName);
+      if (exact) return exact;
+    }
+  }
+
+  // 2. Unambiguous unique token/first-name match (e.g. "Jash" <-> "Jash Bharat Chothani")
+  //    Only matches when ALL tokens (>=3 chars) of the shorter name appear in the longer name
+  //    and exactly ONE user in the tier matches (prevents cross-matching Priya Tiwari <-> Priya Sharma).
+  const recTokens = tokenizeAttendanceName(String(record.employeeName ?? ""));
+  if (recTokens.length > 0 && !/^\d+$/.test(recName)) {
+    for (const pool of tiers) {
+      const matches = pool.filter((u) => {
+        const userTokens = tokenizeAttendanceName(String(u.name ?? ""));
+        if (userTokens.length === 0) return false;
+        const [shorter, longer] =
+          recTokens.length <= userTokens.length ? [recTokens, userTokens] : [userTokens, recTokens];
+        return shorter.every((tok) => longer.includes(tok));
+      });
+      if (matches.length === 1) return matches[0];
+    }
+  }
+
+  // 3. Exact same Employee Code match (e.g. code "7" -> Jash Bharat Chothani, or newly added emp code)
+  if (recCode) {
+    for (const pool of tiers) {
+      const byCode = pool.find(
+        (u) => normalizeEmployeeCodeKey(u.employeeCode ?? u.empCode) === recCode
+      );
+      if (byCode) return byCode;
+    }
+  }
+
+  return null;
+}
+
 /** Numeric biometric slot / non-employee Excel upload artifacts to exclude from attendance & employee lists. */
 export const NON_EMPLOYEE_ESSL_NAMES = new Set([
   "25",
@@ -283,4 +364,41 @@ export function mergeNormalizedAttendanceRecords<
     }
   }
   return Array.from(map.values());
+}
+
+/**
+ * Resolve attendance rows against registered Employee Portal users (by Employee Code OR Name),
+ * filter out non-employee eSSL artifacts, and merge duplicates cleanly.
+ */
+export function resolveAttendanceRecordsWithUsers<
+  T extends {
+    employeeCode: string;
+    employeeName: string;
+    present: number;
+    absent: number;
+    leaves: number;
+    daily?: DailyLikeEntry[];
+  }
+>(records: T[], users: AttendanceUserCandidate[], monthLabel = ""): T[] {
+  const resolved: T[] = [];
+  for (const rec of records || []) {
+    const matched = matchAttendanceRecordToUser(
+      { employeeCode: rec.employeeCode, employeeName: rec.employeeName },
+      users
+    );
+    if (matched) {
+      const canonicalCode = normalizeEmployeeCodeKey(matched.employeeCode ?? matched.empCode);
+      const rawRecCode = normalizeEmployeeCodeKey(rec.employeeCode);
+      resolved.push({
+        ...rec,
+        employeeCode: canonicalCode || rawRecCode || rec.employeeCode || "—",
+        employeeName: resolveCanonicalDisplayName(String(matched.name || rec.employeeName)),
+      });
+      continue;
+    }
+    if (isValidAttendanceEmployeeRow({ employeeName: rec.employeeName, employeeCode: rec.employeeCode })) {
+      resolved.push(rec);
+    }
+  }
+  return mergeNormalizedAttendanceRecords(resolved, monthLabel);
 }

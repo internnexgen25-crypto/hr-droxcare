@@ -1,7 +1,15 @@
 import * as XLSX from "xlsx";
 import { AttendanceDayEntry, AttendanceRecord, MonthlyAttendanceData } from "@/types/attendance";
 import { isPredefinedBankHoliday } from "@/lib/bankHolidays";
-import { computeCountsFromDaily, isValidAttendanceEmployeeRow, normalizeAttendanceName } from "@/lib/attendanceCount";
+import {
+  AttendanceUserCandidate,
+  computeCountsFromDaily,
+  isValidAttendanceEmployeeRow,
+  matchAttendanceRecordToUser,
+  normalizeAttendanceName,
+  normalizeEmployeeCodeKey,
+  resolveCanonicalDisplayName,
+} from "@/lib/attendanceCount";
 import { annotateDailyWithFlags, computeAttendanceFlagSummary } from "@/lib/attendanceFlags";
 
 // The parser dynamically locates summary columns by reading the header row (row index 9).
@@ -195,7 +203,7 @@ export function parseAttendanceFile(
     approvedLeaves?: Array<{ employeeName: string; fromDate: string; toDate: string }>;
     approvedWfhs?: Array<{ employeeName: string; fromDate: string; toDate: string }>;
     manualOverrides?: Array<{ monthLabel: string; employeeName: string; daily: AttendanceDayEntry[] }>;
-    allowedEmployeeNames?: string[];
+    knownUsers?: AttendanceUserCandidate[];
   }
 ): Promise<Omit<MonthlyAttendanceData, "fileName">> {
   return new Promise((resolve, reject) => {
@@ -262,36 +270,46 @@ export function parseAttendanceFile(
         const approvedLeaves = options?.approvedLeaves ?? [];
         const approvedWfhs = options?.approvedWfhs ?? [];
         const manualOverrides = options?.manualOverrides ?? [];
-        const allowedNormalizedSet =
-          Array.isArray(options?.allowedEmployeeNames) && options.allowedEmployeeNames.length > 0
-            ? new Set(
-                options.allowedEmployeeNames
-                  .map((n) => normalizeAttendanceName(String(n || "")))
-                  .filter(Boolean)
-              )
-            : undefined;
+        const knownUsers = options?.knownUsers ?? [];
         const daysInMonth = monthInfo
           ? new Date(monthInfo.year, monthInfo.monthIndex + 1, 0).getDate()
           : 31;
 
         const records: AttendanceRecord[] = dataRows
-          .filter((row) => {
-            if (row[empCodeCol] === "" || row[empCodeCol] === null || row[empCodeCol] === undefined) {
-              return false;
-            }
-            const employeeCode = String(row[empCodeCol]).trim();
-            const employeeName = String(row[empNameCol] ?? "").trim();
-            return isValidAttendanceEmployeeRow({ employeeCode, employeeName }, allowedNormalizedSet);
-          })
           .map((row) => {
-            const employeeName = String(row[empNameCol] ?? "").trim();
+            if (row[empCodeCol] === "" || row[empCodeCol] === null || row[empCodeCol] === undefined) {
+              return null;
+            }
+            const rawCode = String(row[empCodeCol]).trim();
+            const rawName = String(row[empNameCol] ?? "").trim();
+            const matchedUser =
+              knownUsers.length > 0
+                ? matchAttendanceRecordToUser({ employeeCode: rawCode, employeeName: rawName }, knownUsers)
+                : null;
+            if (!matchedUser && !isValidAttendanceEmployeeRow({ employeeCode: rawCode, employeeName: rawName })) {
+              return null;
+            }
+            const employeeCode =
+              (matchedUser
+                ? normalizeEmployeeCodeKey(matchedUser.employeeCode ?? matchedUser.empCode)
+                : "") || rawCode;
+            const employeeName = matchedUser
+              ? resolveCanonicalDisplayName(String(matchedUser.name || rawName))
+              : resolveCanonicalDisplayName(rawName);
+            return { row, employeeCode, employeeName, rawName };
+          })
+          .filter((item): item is { row: any[]; employeeCode: string; employeeName: string; rawName: string } => item !== null)
+          .map(({ row, employeeCode, employeeName, rawName }) => {
             const normalizedEmpName = normalizeAttendanceName(employeeName);
+            const normalizedRawName = normalizeAttendanceName(rawName);
 
-            const manualRecord = manualOverrides.find(
-              (m) =>
+            const manualRecord = manualOverrides.find((m) => {
+              const mNorm = normalizeAttendanceName(m.employeeName);
+              return (
                 m.monthLabel === monthLabel &&
-                normalizeAttendanceName(m.employeeName) === normalizedEmpName
-            );
+                (mNorm === normalizedEmpName || (normalizedRawName && mNorm === normalizedRawName))
+              );
+            });
 
             const daily: AttendanceDayEntry[] = [];
 
@@ -396,7 +414,7 @@ export function parseAttendanceFile(
             });
 
             return {
-              employeeCode: String(row[empCodeCol]).trim(),
+              employeeCode,
               employeeName,
               present: computed.present,
               absent: computed.absent,

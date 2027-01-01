@@ -33,7 +33,8 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ users: [auth.user] }, { status: 200 });
     }
 
-    const users = await getCollection<Omit<User, "id">>("users", undefined, true);
+    const fresh = new URL(req.url).searchParams.get("fresh") === "1";
+    const users = await getCollection<Omit<User, "id">>("users", undefined, fresh);
 
     // Strip passwords before sending
     const safeUsers = users.map(({ password: _p, ...rest }) => rest);

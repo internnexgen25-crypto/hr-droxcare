@@ -94,11 +94,16 @@ export function generateOfferRefNumber(
   return `${prefix}${String(maxSeq + 1).padStart(3, "0")}/${fySuffix}`;
 }
 
+const PURGE_EXPIRED_THROTTLE_MS = 10 * 60_000;
+const globalOfferPurge = globalThis as unknown as {
+  __hrOfferPurgeAt?: number;
+};
+
 /**
  * Automatically purges any unsigned Offer Letters whose 5-working-day validity has expired
  * and cleans up their un-onboarded provisional user accounts (offerSigned === false).
  */
-export async function purgeExpiredOffers(now = new Date()): Promise<{
+export async function purgeExpiredOffers(now = new Date(), force = false): Promise<{
   deletedOfferIds: string[];
   deletedTempIds: string[];
   deletedUserIds: string[];
@@ -107,14 +112,20 @@ export async function purgeExpiredOffers(now = new Date()): Promise<{
   const deletedTempIds: string[] = [];
   const deletedUserIds: string[] = [];
 
+  const nowMs = now.getTime();
+  if (!force && globalOfferPurge.__hrOfferPurgeAt && nowMs - globalOfferPurge.__hrOfferPurgeAt < PURGE_EXPIRED_THROTTLE_MS) {
+    return { deletedOfferIds, deletedTempIds, deletedUserIds };
+  }
+
   try {
-    const offers = await getCollection<OfferLetterRecord>("offerLetters", undefined, true);
+    const offers = await getCollection<OfferLetterRecord>("offerLetters", undefined, force);
+    globalOfferPurge.__hrOfferPurgeAt = nowMs;
     const expiredOffers = offers.filter((o) => Boolean(o.id) && isOfferExpired(o, now));
     if (expiredOffers.length === 0) {
       return { deletedOfferIds, deletedTempIds, deletedUserIds };
     }
 
-    const users = await getCollection<User>("users", undefined, true);
+    const users = await getCollection<User>("users");
     const userById = new Map(users.map((u) => [u.id, u]));
 
     for (const offer of expiredOffers) {

@@ -1757,7 +1757,7 @@ console.log("[PASS] leave quota & exhaustion capping tests");
   assert.strictEqual(salBreakdownMod.resolveConfiguredEmployeeEmail("AKSHAY PARAKH"), "akshayparakh1988@gmail.com");
   console.log("[PASS] Dharam / Dharam Mehera -> DHARAM MEHRA alias merge & Akshay Parakh email fallback tests");
 
-  // 40. eSSL non-employee filtering & Jash Bharat Chothani Intern configuration tests
+  // 40. eSSL non-employee filtering, Jash Intern config & Code-or-Name employee matching tests
   for (const excluded of ["25", "31", "Kavita", "Kartika", "Safiya", "Rahul", "Total", "X"]) {
     assert.strictEqual(
       attCountMod.isValidAttendanceEmployeeRow({ employeeCode: excluded, employeeName: excluded }),
@@ -1773,14 +1773,60 @@ console.log("[PASS] leave quota & exhaustion capping tests");
     attCountMod.isValidAttendanceEmployeeRow({ employeeCode: "25", employeeName: "PRALHAD" }),
     true
   );
+  assert.strictEqual(
+    attCountMod.isValidAttendanceEmployeeRow({ employeeCode: "21", employeeName: "JENIL SIR" }),
+    true
+  );
   assert.strictEqual(attCountMod.NON_EMPLOYEE_ESSL_NAMES.has("kavita"), true);
   assert.strictEqual(attCountMod.NON_EMPLOYEE_ESSL_NAMES.has("31"), true);
+
+  const testUsers = [
+    { id: "u-priya", name: "PRIYA SHARMA", employeeCode: "8", role: "employee" },
+    { id: "u-jash", name: "Jash Bharat Chothani", employeeCode: "7", role: "employee" },
+    { id: "u-neha", name: "Neha Kulkarni", employeeCode: "28", role: "employee" },
+  ];
+  // Match by same Employee Code even if sheet name is abbreviated
+  assert.strictEqual(
+    attCountMod.matchAttendanceRecordToUser({ employeeCode: "28", employeeName: "Neha K." }, testUsers)?.id,
+    "u-neha"
+  );
+  // Match by unique token ("Jash" -> "Jash Bharat Chothani")
+  assert.strictEqual(
+    attCountMod.matchAttendanceRecordToUser({ employeeCode: "25", employeeName: "Jash" }, testUsers)?.id,
+    "u-jash"
+  );
+  // Match by same Name even if sheet code is missing
+  assert.strictEqual(
+    attCountMod.matchAttendanceRecordToUser({ employeeCode: "—", employeeName: "Jash Bharat Chothani" }, testUsers)?.id,
+    "u-jash"
+  );
+  // Never cross-match Priya Tiwari into Priya Sharma
+  assert.strictEqual(
+    attCountMod.matchAttendanceRecordToUser({ employeeCode: "11", employeeName: "PRIYA TIWARI" }, testUsers),
+    null
+  );
+
+  const resolvedList = attCountMod.resolveAttendanceRecordsWithUsers(
+    [
+      { employeeCode: "25", employeeName: "Jash", present: 29, absent: 2, leaves: 0 },
+      { employeeCode: "21", employeeName: "JENIL SIR", present: 0, absent: 26, leaves: 0 },
+      { employeeCode: "31", employeeName: "31", present: 0, absent: 26, leaves: 0 },
+      { employeeCode: "27", employeeName: "Kavita", present: 5, absent: 20, leaves: 0 },
+    ],
+    testUsers,
+    "Dec 2026"
+  );
+  assert.strictEqual(resolvedList.length, 2, "Expected Jash (Code 7) + JENIL SIR preserved and 31/Kavita removed");
+  assert.strictEqual(resolvedList[0].employeeCode, "7");
+  assert.strictEqual(resolvedList[0].employeeName, "Jash Bharat Chothani");
+  assert.strictEqual(resolvedList[1].employeeName, "JENIL SIR");
+
   const jashCfg = salBreakdownMod.HARDCODED_SALARY_CONFIG["Jash Bharat Chothani"];
   assert.ok(jashCfg, "Expected Jash Bharat Chothani in HARDCODED_SALARY_CONFIG");
   assert.strictEqual(jashCfg.employmentType, "intern");
   assert.strictEqual(jashCfg.basic, 1500);
   assert.strictEqual(jashCfg.email, "jashthakkar77@gmail.com");
-  console.log("[PASS] eSSL non-employee filtering & Jash Intern config tests");
+  console.log("[PASS] eSSL non-employee filtering, Jash Intern config & Code-or-Name matching tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

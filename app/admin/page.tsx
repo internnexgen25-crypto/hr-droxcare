@@ -33,12 +33,12 @@ import { parseAttendanceFile } from "@/utils/attendanceParser";
 import type { PayslipMonthGroup, PayslipRecord } from "@/lib/payroll";
 import { mapPayslipRecordToPdfInput } from "@/lib/payslipMapping";
 import { DEFAULT_PAYROLL_CONFIG } from "@/lib/payrollConfig";
-import { DIRECT_PAYSLIP_EMPLOYEES, HARDCODED_SALARY_CONFIG, getEmployeeSalarySummary, resolveConfiguredEmployeeEmail, resolveEmployeeInHandSalary, scaleSalaryComponents } from "@/lib/salaryBreakdown";
+import { getEmployeeSalarySummary, resolveConfiguredEmployeeEmail, resolveEmployeeInHandSalary, scaleSalaryComponents } from "@/lib/salaryBreakdown";
 import { sortAndFilterBySearch } from "@/lib/searchSort";
 import { calculateEmployeeLeaveStats } from "@/lib/leaveCalculation";
 import { createEmployeeReportPdfBytes } from "@/lib/employeeReportPdf";
 import { createMonthlyAttendanceReportPdfBytes, fetchPublicAssetBytes } from "@/lib/attendanceReportPdf";
-import { computeCountsFromDaily, isValidAttendanceEmployeeRow, mergeNormalizedAttendanceRecords, normalizeAttendanceName, safeLeavesCount } from "@/lib/attendanceCount";
+import { computeCountsFromDaily, isValidAttendanceEmployeeRow, matchAttendanceRecordToUser, mergeNormalizedAttendanceRecords, normalizeAttendanceName, resolveAttendanceRecordsWithUsers, safeLeavesCount } from "@/lib/attendanceCount";
 import { computeAttendanceFlagSummary } from "@/lib/attendanceFlags";
 import { getNextAutoPayslipScheduleLabel } from "@/lib/payslipScheduleUtils";
 import { formatHolidayDateDisplay } from "@/lib/holidayScheduleUtils";
@@ -139,7 +139,10 @@ function getLeaveLimit(emp: { totalLeaves?: number } | null | undefined, policie
   return 22;
 }
 
-function mergeAttendanceRecords(records: AttRec[], monthLabel = ""): AttRec[] {
+function mergeAttendanceRecords(records: AttRec[], monthLabel = "", knownUsers: Omit<User, "password">[] = []): AttRec[] {
+  if (knownUsers.length > 0) {
+    return resolveAttendanceRecordsWithUsers(records || [], knownUsers, monthLabel);
+  }
   const validOnly = (records || []).filter((r) =>
     isValidAttendanceEmployeeRow({ employeeName: r.employeeName, employeeCode: r.employeeCode })
   );
@@ -2038,22 +2041,13 @@ export default function AdminPage() {
         }))
       );
       
-      const allowedEmployeeNames = Array.from(
-        new Set([
-          ...employees.map((u) => u.name || ""),
-          ...Array.from(KNOWN_EXISTING_STAFF),
-          ...Object.keys(HARDCODED_SALARY_CONFIG),
-          ...DIRECT_PAYSLIP_EMPLOYEES,
-        ])
-      ).filter(Boolean);
-
       const result = await parseAttendanceFile(file, {
         bankHolidays: policies?.bankHolidays ?? [],
         companyHolidays: policies?.companyHolidays ?? [],
         approvedLeaves,
         approvedWfhs,
         manualOverrides,
-        allowedEmployeeNames,
+        knownUsers: employees,
       });
       if (result.records.length === 0) {
         setAttendanceUploadMsg({ type: "error", text: "No employee records found in the file. Please check the format." });
@@ -2515,8 +2509,10 @@ export default function AdminPage() {
       for (const r of m.records || []) {
         const norm = normalizeName(r.employeeName || "");
         if (!norm) continue;
-        // Skip non-employee eSSL rows (e.g. "25", "31", "Kavita", "Kartika", "Safiya", "Rahul")
+        // Skip non-employee eSSL rows (e.g. "31", "Kavita", "Kartika", "Safiya", "Rahul", numeric placeholders)
         if (!isValidAttendanceEmployeeRow({ employeeName: r.employeeName, employeeCode: r.employeeCode })) continue;
+        // Match against registered users by EITHER Employee Code OR Name
+        if (matchAttendanceRecordToUser({ employeeCode: r.employeeCode, employeeName: r.employeeName }, employees)) continue;
         // Skip registered users and known existing/historical staff
         if (registeredNames.has(norm) || KNOWN_EXISTING_STAFF.has(norm)) continue;
 
@@ -3558,18 +3554,24 @@ export default function AdminPage() {
           let rows: EmpRow[];
 
           if (empMonthFilter) {
-            // Specific month — use effective records (zeros if month not uploaded), excluding ex-employees
-            const effectiveRecs = getEffectiveRecords(empMonthFilter, monthlyAttendance).filter(
-              (rec) => !exEmployeeNameSet.has(normalizeName(rec.employeeName))
-            );
+            // Specific month — use effective records resolved against active employees (Code OR Name), excluding ex-employees
+            const effectiveRecs = resolveAttendanceRecordsWithUsers(
+              getEffectiveRecords(empMonthFilter, monthlyAttendance),
+              employees,
+              empMonthFilter
+            ).filter((rec) => !exEmployeeNameSet.has(normalizeName(rec.employeeName)));
             rows = effectiveRecs.map((rec) => {
               const matchedUser =
-                activeEmployees.find(
-                  (u) => normalizeName(u.name ?? "") === normalizeName(rec.employeeName)
+                matchAttendanceRecordToUser(
+                  { employeeCode: rec.employeeCode, employeeName: rec.employeeName },
+                  activeEmployees
                 ) ?? null;
+              const displayCode =
+                (matchedUser && ((matchedUser as any).employeeCode || (matchedUser as any).empCode)) ||
+                rec.employeeCode;
               return {
-                empCode: rec.employeeCode,
-                empName: rec.employeeName,
+                empCode: displayCode,
+                empName: matchedUser?.name || rec.employeeName,
                 registered: !!matchedUser,
                 user: matchedUser,
                 present: rec.present,
@@ -3577,30 +3579,44 @@ export default function AdminPage() {
                 absent: rec.absent,
               };
             });
-            // Append registered active users not in effective records
+            // Append registered active users not matched in effective records (by user ID or Name)
+            const matchedUserIds = new Set(rows.map((r) => r.user?.id).filter(Boolean));
             const inExcel = new Set(rows.map((r) => normalizeName(r.empName)));
             for (const emp of activeEmployees) {
-              if (!inExcel.has(normalizeName(emp.name ?? ""))) {
+              if (!matchedUserIds.has(emp.id) && !inExcel.has(normalizeName(emp.name ?? ""))) {
                 rows.push({ empCode: (emp as any).employeeCode || (emp as any).empCode || "—", empName: emp.name, registered: true, user: emp, present: 0, taken: 0, absent: 0 });
               }
             }
           } else if (monthlyAttendance.length > 0) {
-            // "All" filter — aggregate totals across every uploaded month (active employees only)
-            const aggMap = new Map<string, { empCode: string; empName: string; present: number; taken: number; absent: number }>();
+            // "All" filter — aggregate totals across every uploaded month (matching Code OR Name, active employees only)
+            const aggMap = new Map<string, { empCode: string; empName: string; user: Omit<User, "password"> | null; present: number; taken: number; absent: number }>();
             for (const month of monthlyAttendance) {
-              for (const rec of mergeAttendanceRecords(month.records)) {
-                const key = normalizeName(rec.employeeName);
-                if (exEmployeeNameSet.has(key)) continue;
+              for (const rec of resolveAttendanceRecordsWithUsers(month.records, employees, month.monthLabel)) {
+                const matchedUser =
+                  matchAttendanceRecordToUser(
+                    { employeeCode: rec.employeeCode, employeeName: rec.employeeName },
+                    employees
+                  ) ?? null;
+                if (matchedUser?.isExEmployee || exEmployeeNameSet.has(normalizeName(rec.employeeName))) continue;
+                const displayName = matchedUser?.name || rec.employeeName;
+                const displayCode =
+                  (matchedUser && ((matchedUser as any).employeeCode || (matchedUser as any).empCode)) ||
+                  rec.employeeCode;
+                const key = matchedUser?.id ? `uid:${matchedUser.id}` : normalizeName(displayName);
                 const safeLv = safeLeaves(rec, month.monthLabel);
                 const ex = aggMap.get(key);
                 if (ex) {
                   ex.present += rec.present;
                   ex.taken   += safeLv;
                   ex.absent  += rec.absent;
+                  if ((!ex.empCode || ex.empCode === "—") && displayCode && displayCode !== "—") {
+                    ex.empCode = displayCode;
+                  }
                 } else {
                   aggMap.set(key, {
-                    empCode: rec.employeeCode,
-                    empName: rec.employeeName,
+                    empCode: displayCode,
+                    empName: displayName,
+                    user: matchedUser && !matchedUser.isExEmployee ? matchedUser : null,
                     present: rec.present,
                     taken:   safeLv,
                     absent:  rec.absent,
@@ -3611,12 +3627,16 @@ export default function AdminPage() {
             rows = Array.from(aggMap.values())
               .sort((a, b) => Number(a.empCode) - Number(b.empCode))
               .map((agg) => {
-                const matchedUser = activeEmployees.find(
-                  (u) => normalizeName(u.name ?? "") === normalizeName(agg.empName)
-                ) ?? null;
+                const matchedUser =
+                  agg.user ??
+                  matchAttendanceRecordToUser(
+                    { employeeCode: agg.empCode, employeeName: agg.empName },
+                    activeEmployees
+                  ) ??
+                  null;
                 return {
                   empCode: agg.empCode,
-                  empName: agg.empName,
+                  empName: matchedUser?.name || agg.empName,
                   registered: !!matchedUser,
                   user: matchedUser,
                   present: agg.present,
@@ -3624,10 +3644,11 @@ export default function AdminPage() {
                   absent: agg.absent,
                 };
               });
-            // Append registered active users not in any uploaded Excel
+            // Append registered active users not matched in any uploaded Excel (by user ID or Name)
+            const matchedUserIds = new Set(rows.map((r) => r.user?.id).filter(Boolean));
             const inExcel = new Set(rows.map((r) => normalizeName(r.empName)));
             for (const emp of activeEmployees) {
-              if (!inExcel.has(normalizeName(emp.name ?? ""))) {
+              if (!matchedUserIds.has(emp.id) && !inExcel.has(normalizeName(emp.name ?? ""))) {
                 rows.push({ empCode: (emp as any).employeeCode || (emp as any).empCode || "—", empName: emp.name, registered: true, user: emp, present: 0, taken: 0, absent: 0 });
               }
             }
