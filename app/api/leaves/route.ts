@@ -9,7 +9,10 @@ import { adjustMonthlyAttendanceForRange, applyLeaveDailyStatusAcrossMonths } fr
 import { requireAdmin, requireAuth } from "@/lib/authServer";
 import {
   calculateEmployeeLeaveStats,
+  computeYearAwareLeaveAllocation,
+  getDateYear,
   getEmployeeLeaveLimit,
+  getLeaveYearImpact,
   normalizeName,
 } from "@/lib/leaveCalculation";
 import type { MonthlyAttendanceData } from "@/types/attendance";
@@ -177,64 +180,41 @@ export async function POST(req: NextRequest) {
     const allMonthlyDocs = await getCollection<MonthlyAttendanceData>("monthlyAttendance");
     const allLeaveDocs = await getCollection<LeaveRequest>("leaveRequests");
 
-    const leaveStats = calculateEmployeeLeaveStats({
+    const requestedLeaveType: "SL" | "CL" | "PL" | "UL" =
+      leaveType === "SL" || leaveType === "CL" || leaveType === "PL" || leaveType === "UL"
+        ? leaveType
+        : "SL";
+
+    const allocation = computeYearAwareLeaveAllocation({
       employeeName: userDocForBalance?.name || "",
+      employeeCode: userDocForBalance?.employeeCode || userDocForBalance?.empCode,
       userId,
       userTotalLeaves: userDocForBalance?.totalLeaves,
       policies: policiesDoc,
       monthlyAttendance: allMonthlyDocs,
       leaveRequests: allLeaveDocs,
-      targetYear: new Date().getFullYear(),
+      fromDate,
+      toDate,
+      leaveType: requestedLeaveType,
+      excludeLeaveId: typeof modificationOf === "string" && modificationOf ? modificationOf : undefined,
     });
 
-    const exceededAnnualDays = Math.max(0, requestedDays - leaveStats.annualRemaining);
-
-    const requestedLeaveType: "SL" | "CL" | "PL" | "UL" =
-      leaveType === "SL" || leaveType === "CL" || leaveType === "PL" || leaveType === "UL"
-        ? leaveType
-        : "SL";
-    const typeLabelMap = {
-      PL: "Paid Leave (PL)",
-      SL: "Sick Leave (SL)",
-      CL: "Casual Leave (CL)",
-    } as const;
-
-    let effectiveLeaveType: "SL" | "CL" | "PL" | "UL" = requestedLeaveType;
-    let unpaidDays = 0;
-    let autoUnpaidWarning = "";
-
-    if (requestedLeaveType === "PL" || requestedLeaveType === "UL") {
-      const paidQuotaLeft = leaveStats.byType.PL.remaining;
-      if (requestedLeaveType === "UL" || paidQuotaLeft <= 0) {
-        effectiveLeaveType = "UL";
-        unpaidDays = requestedDays;
-        autoUnpaidWarning = `Paid Leave quota is exhausted (0 / ${leaveStats.plLimit} left). Submitted automatically as Unpaid Leave (${requestedDays} day(s) Loss of Pay).`;
-      } else if (requestedDays > paidQuotaLeft) {
-        effectiveLeaveType = "PL";
-        unpaidDays = Math.round((requestedDays - paidQuotaLeft) * 10) / 10;
-        autoUnpaidWarning = `Only ${paidQuotaLeft} Paid Leave day(s) left. The remaining ${unpaidDays} day(s) beyond quota will automatically count as Unpaid Leave (Loss of Pay).`;
-      }
-    } else {
-      const typeInfo = leaveStats.byType[requestedLeaveType];
-      if (typeInfo) {
-        if (typeInfo.remaining <= 0) {
-          return NextResponse.json(
-            {
-              error: `${typeLabelMap[requestedLeaveType]} quota is exhausted (0 days left). Select Paid Leave to apply as Unpaid Leave.`,
-            },
-            { status: 400 }
-          );
-        }
-        if (requestedDays > typeInfo.remaining) {
-          return NextResponse.json(
-            {
-              error: `${typeLabelMap[requestedLeaveType]} limit exceeded. You have ${typeInfo.remaining} day(s) remaining (${typeInfo.taken}/${typeInfo.limit} used). Select Paid Leave if you want beyond-quota days as Unpaid Leave.`,
-            },
-            { status: 400 }
-          );
-        }
-      }
+    if (allocation.errorMessage) {
+      return NextResponse.json({ error: allocation.errorMessage }, { status: 400 });
     }
+
+    const primaryPerYear = allocation.perYear[0];
+    let effectiveLeaveType: "SL" | "CL" | "PL" | "UL" = requestedLeaveType;
+    if (
+      (requestedLeaveType === "PL" || requestedLeaveType === "UL") &&
+      allocation.appliedLeaves === 0 &&
+      allocation.appliedAbsent > 0
+    ) {
+      effectiveLeaveType = "UL";
+    }
+    const unpaidDays = effectiveLeaveType === "PL" || effectiveLeaveType === "UL" ? allocation.appliedAbsent : 0;
+    const exceededAnnualDays = allocation.appliedAbsent;
+    const autoUnpaidWarning = allocation.warningMessage || "";
 
     // Block if overlapping with pending WFH requests
     const wfh = await queryCollection<Record<string, unknown>>("wfhRequests", "userId", userId);
@@ -261,7 +241,8 @@ export async function POST(req: NextRequest) {
     }
 
     const postedOn = new Date().toISOString().split("T")[0];
-    const year = new Date().getFullYear();
+    const currentCalendarYear = new Date().getFullYear();
+    const year = primaryPerYear ? primaryPerYear.year : getDateYear(fromDate);
     const warning =
       autoUnpaidWarning ||
       (exceededAnnualDays > 0
@@ -271,6 +252,8 @@ export async function POST(req: NextRequest) {
     let status: "pending" | "approved" = "pending";
     let appliedLeaves = 0;
     let appliedAbsent = 0;
+    let quotaByYear: Record<string, { workingDays: number; appliedLeaves: number; appliedAbsent: number }> =
+      allocation.quotaByYear;
 
     if (modificationOf) {
       const originalReq = await getDoc<LeaveRequest>("leaveRequests", modificationOf);
@@ -278,45 +261,55 @@ export async function POST(req: NextRequest) {
         const originalWorkingDays = countWorkingDays(originalReq.fromDate, originalReq.toDate, bankHolidays, companyHolidays);
         if (requestedDays <= originalWorkingDays) {
           status = "approved";
-          const userDoc = await getDoc<{ name: string; totalLeaves?: number; leavesTaken?: number }>("users", userId);
+          const userDoc = await getDoc<User>("users", userId);
           const cap = typeof policiesDoc?.annualLeaves === "number" ? policiesDoc.annualLeaves : (userDoc?.totalLeaves ?? Number.MAX_SAFE_INTEGER);
-          const usedAnnual = typeof userDoc?.leavesTaken === "number" ? userDoc.leavesTaken : 0;
-          
-          // Revert old request's impact first (temporarily to calculate new impact)
-          const oldAppliedLeaves = originalReq.appliedLeaves ?? Math.min(originalWorkingDays, Math.max(0, cap - (usedAnnual - (originalReq.appliedLeaves ?? 0))));
-          // Wait, actually it's easier to just calculate delta.
-          // New impact:
-          const remainingBeforeThisNewReq = Math.max(0, cap - (usedAnnual - (originalReq.appliedLeaves ?? 0)));
-          appliedLeaves = Math.min(requestedDays, remainingBeforeThisNewReq);
-          appliedAbsent = Math.max(0, requestedDays - appliedLeaves);
+          appliedLeaves = allocation.appliedLeaves;
+          appliedAbsent = allocation.appliedAbsent;
+          quotaByYear = allocation.quotaByYear;
 
-          const deltaLeaves = appliedLeaves - (originalReq.appliedLeaves ?? 0);
-          const deltaAbsent = appliedAbsent - (originalReq.appliedAbsent ?? 0);
+          const oldCurrentImpact = getLeaveYearImpact({
+            leave: originalReq,
+            targetYear: currentCalendarYear,
+            bankHolidays,
+            companyHolidays,
+            annualCap: cap,
+          });
+          const newCurrentImpact = quotaByYear[String(currentCalendarYear)];
+          const exactDeltaL = (newCurrentImpact?.appliedLeaves ?? 0) - oldCurrentImpact.leaves;
+          const exactDeltaA = (newCurrentImpact?.appliedAbsent ?? 0) - oldCurrentImpact.absent;
 
-          if (deltaLeaves !== 0) await incrementField("users", userId, "leavesTaken", deltaLeaves);
-          if (deltaAbsent !== 0) await incrementField("users", userId, "absentDays", deltaAbsent);
+          if (exactDeltaL !== 0) await incrementField("users", userId, "leavesTaken", exactDeltaL);
+          if (exactDeltaA !== 0) await incrementField("users", userId, "absentDays", exactDeltaA);
 
+          const empCode = userDoc?.employeeCode || userDoc?.empCode;
           if (userDoc?.name) {
             await adjustMonthlyAttendanceForRange({
               userName: userDoc.name,
+              employeeCode: empCode,
               fromDate: originalReq.fromDate,
               toDate: originalReq.toDate,
               bankHolidays,
               companyHolidays,
               totalLeavesDelta: -(originalReq.appliedLeaves ?? 0),
               totalAbsentDelta: -(originalReq.appliedAbsent ?? 0),
+              quotaByYear: originalReq.quotaByYear,
+              quotaSign: -1,
             });
             await adjustMonthlyAttendanceForRange({
               userName: userDoc.name,
+              employeeCode: empCode,
               fromDate,
               toDate,
               bankHolidays,
               companyHolidays,
               totalLeavesDelta: appliedLeaves,
               totalAbsentDelta: appliedAbsent,
+              quotaByYear,
+              quotaSign: 1,
             });
             await applyLeaveDailyStatusAcrossMonths({
               userName: userDoc.name,
+              employeeCode: empCode,
               fromDate,
               toDate,
               status: "approved",
@@ -324,6 +317,7 @@ export async function POST(req: NextRequest) {
               bankHolidays,
               companyHolidays,
               leaveType: effectiveLeaveType,
+              quotaByYear,
             });
           }
 
@@ -346,6 +340,7 @@ export async function POST(req: NextRequest) {
       status,
       appliedLeaves: status === "approved" ? appliedLeaves : 0,
       appliedAbsent: status === "approved" ? appliedAbsent : 0,
+      ...(status === "approved" ? { quotaByYear } : {}),
       postedOn,
       year,
       leaveType: effectiveLeaveType,
@@ -482,7 +477,7 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: "leaveId is required." }, { status: 400 });
       }
 
-      const leave = await getDoc<{ userId: string; fromDate: string; toDate: string; status: string; appliedLeaves?: number; appliedAbsent?: number }>("leaveRequests", leaveId, true);
+      const leave = await getDoc<LeaveRequest>("leaveRequests", leaveId, true);
       if (!leave) {
         return NextResponse.json({ error: "Leave request not found." }, { status: 404 });
       }
@@ -497,24 +492,34 @@ export async function PATCH(req: NextRequest) {
 
         const wasLeaves = leave.appliedLeaves ?? (leave.status === "approved" ? Math.min(workingDays, cap) : 0);
         const wasAbsent = leave.appliedAbsent ?? (leave.status === "approved" ? Math.max(0, workingDays - wasLeaves) : leave.status === "rejected" ? workingDays : 0);
+        const currentImpact = getLeaveYearImpact({
+          leave,
+          targetYear: new Date().getFullYear(),
+          bankHolidays,
+          companyHolidays,
+          annualCap: cap,
+        });
 
         if (leave.status === "approved") {
-          if (wasLeaves > 0) await incrementField("users", leave.userId, "leavesTaken", -wasLeaves);
-          if (wasAbsent > 0) await incrementField("users", leave.userId, "absentDays", -wasAbsent);
+          if (currentImpact.leaves > 0) await incrementField("users", leave.userId, "leavesTaken", -currentImpact.leaves);
+          if (currentImpact.absent > 0) await incrementField("users", leave.userId, "absentDays", -currentImpact.absent);
         } else if (leave.status === "rejected") {
-          if (wasAbsent > 0) await incrementField("users", leave.userId, "absentDays", -wasAbsent);
+          if (currentImpact.absent > 0) await incrementField("users", leave.userId, "absentDays", -currentImpact.absent);
         }
 
-        const userDoc = await getDoc<{ name: string }>("users", leave.userId);
+        const userDoc = await getDoc<{ name: string; employeeCode?: string; empCode?: string }>("users", leave.userId);
         if (userDoc?.name) {
           await adjustMonthlyAttendanceForRange({
             userName: userDoc.name,
+            employeeCode: userDoc.employeeCode || userDoc.empCode,
             fromDate: leave.fromDate,
             toDate: leave.toDate,
             bankHolidays,
             companyHolidays,
             totalLeavesDelta: leave.status === "approved" ? -wasLeaves : 0,
             totalAbsentDelta: -wasAbsent,
+            quotaByYear: leave.quotaByYear,
+            quotaSign: -1,
           });
         }
       }
@@ -581,15 +586,7 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    const leaveRequest = await getDoc<{
-      userId: string;
-      fromDate: string;
-      toDate: string;
-      leaveType?: string;
-      status?: string;
-      appliedLeaves?: number;
-      appliedAbsent?: number;
-    }>("leaveRequests", leaveId, true);
+    const leaveRequest = await getDoc<LeaveRequest>("leaveRequests", leaveId, true);
 
     if (!leaveRequest) {
       return NextResponse.json({ error: "Leave request not found." }, { status: 404 });
@@ -638,6 +635,8 @@ export async function PATCH(req: NextRequest) {
     );
     const employeeCode = userDoc?.employeeCode || userDoc?.empCode;
 
+    const currentCalendarYear = new Date().getFullYear();
+
     // If switching from an already-decided state (e.g. rejected -> approved or approved -> rejected),
     // revert that request's previous counters first so nothing double-counts.
     if (previousStatus === "approved" || previousStatus === "rejected") {
@@ -647,9 +646,16 @@ export async function PATCH(req: NextRequest) {
       const prevAbsent =
         leaveRequest.appliedAbsent ??
         (previousStatus === "approved" ? Math.max(0, workingDays - prevLeaves) : workingDays);
+      const prevCurrentImpact = getLeaveYearImpact({
+        leave: leaveRequest,
+        targetYear: currentCalendarYear,
+        bankHolidays,
+        companyHolidays,
+        annualCap: cap,
+      });
 
-      if (prevLeaves > 0) await incrementField("users", effectiveUserId, "leavesTaken", -prevLeaves);
-      if (prevAbsent > 0) await incrementField("users", effectiveUserId, "absentDays", -prevAbsent);
+      if (prevCurrentImpact.leaves > 0) await incrementField("users", effectiveUserId, "leavesTaken", -prevCurrentImpact.leaves);
+      if (prevCurrentImpact.absent > 0) await incrementField("users", effectiveUserId, "absentDays", -prevCurrentImpact.absent);
 
       if (userDoc?.name) {
         await adjustMonthlyAttendanceForRange({
@@ -661,12 +667,15 @@ export async function PATCH(req: NextRequest) {
           companyHolidays,
           totalLeavesDelta: -prevLeaves,
           totalAbsentDelta: -prevAbsent,
+          quotaByYear: leaveRequest.quotaByYear,
+          quotaSign: -1,
         });
       }
     }
 
     let appliedLeaves = 0;
     let appliedAbsent = 0;
+    let quotaByYear: Record<string, { workingDays: number; appliedLeaves: number; appliedAbsent: number }> = {};
 
     if (status === "approved") {
       const [allMonthlyDocs, allLeaveDocs] = await Promise.all([
@@ -674,35 +683,40 @@ export async function PATCH(req: NextRequest) {
         getCollection<LeaveRequest>("leaveRequests", undefined, true),
       ]);
 
-      const leaveStats = calculateEmployeeLeaveStats({
+      const allocation = computeYearAwareLeaveAllocation({
         employeeName: userDoc?.name || "",
+        employeeCode,
         userId: effectiveUserId,
         userTotalLeaves: userDoc?.totalLeaves,
         policies: policiesDoc,
         monthlyAttendance: allMonthlyDocs,
-        leaveRequests: allLeaveDocs.filter((l) => l.id !== leaveId),
-        targetYear: new Date(leaveRequest.fromDate + "T00:00:00").getFullYear(),
+        leaveRequests: allLeaveDocs,
+        fromDate: leaveRequest.fromDate,
+        toDate: leaveRequest.toDate,
+        leaveType: reqLeaveType,
+        excludeLeaveId: leaveId,
       });
 
-      const remaining = leaveStats.annualRemaining;
-
-      if (reqLeaveType === "UL") {
-        appliedLeaves = 0;
-        appliedAbsent = workingDays;
-      } else {
-        const allowedCap =
-          reqLeaveType === "PL"
-            ? Math.min(remaining, leaveStats.byType.PL.remaining)
-            : reqLeaveType === "SL"
-            ? Math.min(remaining, leaveStats.byType.SL.remaining)
-            : Math.min(remaining, leaveStats.byType.CL.remaining);
-
-        appliedLeaves = Math.min(workingDays, Math.max(0, allowedCap));
-        appliedAbsent = Math.max(0, workingDays - appliedLeaves);
-      }
+      appliedLeaves = allocation.appliedLeaves;
+      appliedAbsent = allocation.appliedAbsent;
+      quotaByYear = allocation.quotaByYear;
     } else {
+      const allMonthlyDocs = await getCollection<MonthlyAttendanceData>("monthlyAttendance", undefined, true);
+      const allocation = computeYearAwareLeaveAllocation({
+        employeeName: userDoc?.name || "",
+        employeeCode,
+        userId: effectiveUserId,
+        userTotalLeaves: userDoc?.totalLeaves,
+        policies: policiesDoc,
+        monthlyAttendance: allMonthlyDocs,
+        leaveRequests: [],
+        fromDate: leaveRequest.fromDate,
+        toDate: leaveRequest.toDate,
+        leaveType: "UL",
+      });
       appliedLeaves = 0;
       appliedAbsent = workingDays;
+      quotaByYear = allocation.quotaByYear;
     }
 
     // Handle overlap with WFH requests when leave is approved
@@ -731,15 +745,21 @@ export async function PATCH(req: NextRequest) {
       status,
       appliedLeaves,
       appliedAbsent,
+      quotaByYear,
+      year: getDateYear(leaveRequest.fromDate),
       reviewedBy: auth.user.name || "Administrator",
       reviewedAt: new Date().toISOString(),
     });
 
+    const currentYearImpact = quotaByYear[String(currentCalendarYear)];
+    const currentYearLeavesDelta = currentYearImpact ? currentYearImpact.appliedLeaves : 0;
+    const currentYearAbsentDelta = currentYearImpact ? currentYearImpact.appliedAbsent : 0;
+
     if (status === "approved") {
-      if (appliedLeaves > 0) await incrementField("users", effectiveUserId, "leavesTaken", appliedLeaves);
-      if (appliedAbsent > 0) await incrementField("users", effectiveUserId, "absentDays", appliedAbsent);
-    } else if (appliedAbsent > 0) {
-      await incrementField("users", effectiveUserId, "absentDays", appliedAbsent);
+      if (currentYearLeavesDelta > 0) await incrementField("users", effectiveUserId, "leavesTaken", currentYearLeavesDelta);
+      if (currentYearAbsentDelta > 0) await incrementField("users", effectiveUserId, "absentDays", currentYearAbsentDelta);
+    } else if (currentYearAbsentDelta > 0) {
+      await incrementField("users", effectiveUserId, "absentDays", currentYearAbsentDelta);
     }
 
     // Update monthly attendance summary & daily status across all spanned months
@@ -753,6 +773,8 @@ export async function PATCH(req: NextRequest) {
         companyHolidays,
         totalLeavesDelta: appliedLeaves,
         totalAbsentDelta: appliedAbsent,
+        quotaByYear,
+        quotaSign: 1,
       });
       await applyLeaveDailyStatusAcrossMonths({
         userName: userDoc.name,
@@ -764,6 +786,7 @@ export async function PATCH(req: NextRequest) {
         bankHolidays,
         companyHolidays,
         leaveType: reqLeaveType,
+        quotaByYear,
       });
     }
 
@@ -846,7 +869,7 @@ export async function DELETE(req: NextRequest) {
     const skipRevert = !!body.skipRevert;
 
     for (const id of ids) {
-      const leave = await getDoc<{ userId: string; fromDate: string; toDate: string; status: string; appliedLeaves?: number; appliedAbsent?: number }>("leaveRequests", id, true);
+      const leave = await getDoc<LeaveRequest>("leaveRequests", id, true);
 
       if (!leave) continue;
 
@@ -855,6 +878,7 @@ export async function DELETE(req: NextRequest) {
           // No counters were applied yet
         } else {
           const days = countDays(leave.fromDate, leave.toDate);
+          void days;
           const policiesDoc = await getDoc<{ annualLeaves?: number; bankHolidays?: string[]; companyHolidays?: string[] }>("policies", "default");
           const cap = typeof policiesDoc?.annualLeaves === "number" ? policiesDoc.annualLeaves : Number.MAX_SAFE_INTEGER;
           const bankHolidays = policiesDoc?.bankHolidays ?? [];
@@ -863,24 +887,34 @@ export async function DELETE(req: NextRequest) {
 
           const wasLeaves = leave.appliedLeaves ?? (leave.status === "approved" ? Math.min(workingDays, cap) : 0);
           const wasAbsent = leave.appliedAbsent ?? (leave.status === "approved" ? Math.max(0, workingDays - wasLeaves) : leave.status === "rejected" ? workingDays : 0);
+          const currentImpact = getLeaveYearImpact({
+            leave,
+            targetYear: new Date().getFullYear(),
+            bankHolidays,
+            companyHolidays,
+            annualCap: cap,
+          });
 
           if (leave.status === "approved") {
-            if (wasLeaves > 0) await incrementField("users", leave.userId, "leavesTaken", -wasLeaves);
-            if (wasAbsent > 0) await incrementField("users", leave.userId, "absentDays", -wasAbsent);
+            if (currentImpact.leaves > 0) await incrementField("users", leave.userId, "leavesTaken", -currentImpact.leaves);
+            if (currentImpact.absent > 0) await incrementField("users", leave.userId, "absentDays", -currentImpact.absent);
           } else if (leave.status === "rejected") {
-            if (wasAbsent > 0) await incrementField("users", leave.userId, "absentDays", -wasAbsent);
+            if (currentImpact.absent > 0) await incrementField("users", leave.userId, "absentDays", -currentImpact.absent);
           }
 
-          const userDoc = await getDoc<{ name: string }>("users", leave.userId);
+          const userDoc = await getDoc<{ name: string; employeeCode?: string; empCode?: string }>("users", leave.userId);
           if (userDoc?.name) {
             await adjustMonthlyAttendanceForRange({
               userName: userDoc.name,
+              employeeCode: userDoc.employeeCode || userDoc.empCode,
               fromDate: leave.fromDate,
               toDate: leave.toDate,
               bankHolidays,
               companyHolidays,
               totalLeavesDelta: leave.status === "approved" ? -wasLeaves : 0,
               totalAbsentDelta: -wasAbsent,
+              quotaByYear: leave.quotaByYear,
+              quotaSign: -1,
             });
           }
         }

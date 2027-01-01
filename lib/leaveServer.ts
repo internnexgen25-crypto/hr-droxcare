@@ -15,6 +15,40 @@ export function toDocId(monthLabel: string): string {
   return monthLabel.replace(/\s+/g, "-");
 }
 
+function getMonthLabelYear(monthLabel: string): number | null {
+  const parsed = new Date("01 " + String(monthLabel ?? "").trim());
+  return Number.isNaN(parsed.getTime()) ? null : parsed.getFullYear();
+}
+
+/**
+ * If `yearHistory/<year>` exists (e.g., 2026 historical snapshot), sync any updated month
+ * into that snapshot too so Attendance History stays in lockstep with live retroactive 2026 edits.
+ */
+async function syncMonthToYearHistoryIfPresent(monthLabel: string): Promise<void> {
+  const yr = getMonthLabelYear(monthLabel);
+  if (!yr) return;
+  try {
+    const [monthDoc, histDoc] = await Promise.all([
+      getDoc<{ monthLabel: string; rawRange: string; fileName: string; records: AttendanceRecord[] }>(
+        "monthlyAttendance",
+        toDocId(monthLabel),
+        true
+      ),
+      getDoc<{ year: number; months?: Array<{ monthLabel: string }> }>("yearHistory", String(yr), false),
+    ]);
+    if (!monthDoc || !histDoc || !Array.isArray(histDoc.months)) return;
+    const { id: _id, ...monthSnapshot } = monthDoc as Record<string, unknown> & { id?: string };
+    void _id;
+    const idx = histDoc.months.findIndex((m) => m.monthLabel === monthLabel);
+    const nextMonths = [...histDoc.months];
+    if (idx >= 0) nextMonths[idx] = monthSnapshot as { monthLabel: string };
+    else nextMonths.push(monthSnapshot as { monthLabel: string });
+    await updateDoc("yearHistory", String(yr), { year: yr, months: nextMonths });
+  } catch {
+    // Non-fatal
+  }
+}
+
 function recordMatchesEmployee(
   record: Pick<AttendanceRecord, "employeeCode" | "employeeName">,
   userName: string,
@@ -44,13 +78,16 @@ export async function adjustMonthlyAttendance(
   }>("monthlyAttendance", docId, true);
 
   if (!monthDoc) {
-    // Build a zero-filled roster from the most recent uploaded month
+    // Build a zero-filled roster from the chronologically latest uploaded month
     const allMonths = await getCollection<{
       monthLabel: string;
       rawRange: string;
       fileName: string;
       records: AttendanceRecord[];
     }>("monthlyAttendance", undefined, true);
+    allMonths.sort(
+      (a, b) => new Date("01 " + a.monthLabel).getTime() - new Date("01 " + b.monthLabel).getTime()
+    );
     const lastMonth = allMonths.length > 0 ? allMonths[allMonths.length - 1] : null;
     const templateRecords: AttendanceRecord[] = (lastMonth?.records ?? []).map((r) => ({
       employeeCode: r.employeeCode,
@@ -107,10 +144,13 @@ export async function adjustMonthlyAttendance(
   await updateDoc("monthlyAttendance", docId, {
     records: updated as unknown as Record<string, unknown>[],
   });
+  await syncMonthToYearHistoryIfPresent(monthLabel);
 }
 
 /**
  * Distribute leave/absent/present adjustments across all months spanned by fromDate..toDate.
+ * When `quotaByYear` is passed, allocates each calendar year's exact leaves/absent deltas only
+ * across months inside that year (so 2026 & 2027 quotas stay strictly separate).
  */
 export async function adjustMonthlyAttendanceForRange(params: {
   userName: string;
@@ -122,6 +162,8 @@ export async function adjustMonthlyAttendanceForRange(params: {
   totalLeavesDelta: number;
   totalAbsentDelta: number;
   totalPresentDelta?: number;
+  quotaByYear?: Record<string, { workingDays: number; appliedLeaves: number; appliedAbsent: number }>;
+  quotaSign?: 1 | -1;
 }): Promise<string[]> {
   const {
     userName,
@@ -133,6 +175,8 @@ export async function adjustMonthlyAttendanceForRange(params: {
     totalLeavesDelta,
     totalAbsentDelta,
     totalPresentDelta = 0,
+    quotaByYear,
+    quotaSign = 1,
   } = params;
 
   const byMonth = countWorkingDaysByMonth(fromDate, toDate, bankHolidays, companyHolidays);
@@ -142,59 +186,114 @@ export async function adjustMonthlyAttendanceForRange(params: {
   const totalWorking = entries.reduce((sum, [, days]) => sum + days, 0);
   if (totalWorking <= 0) return [];
 
-  let remLeaves = totalLeavesDelta;
-  let remAbsent = totalAbsentDelta;
-  let remPresent = totalPresentDelta;
+  const monthAllocations = new Map<string, { leaves: number; absent: number; present: number }>();
 
-  for (let i = 0; i < entries.length; i += 1) {
-    const [monthLabel, monthDays] = entries[i];
-    const isLast = i === entries.length - 1;
-    let mLeaves = 0;
-    let mAbsent = 0;
-    let mPresent = 0;
-
-    if (totalLeavesDelta >= 0 && totalAbsentDelta >= 0) {
-      mLeaves = isLast ? remLeaves : Math.min(monthDays, remLeaves);
-      remLeaves -= mLeaves;
-      const room = Math.max(0, monthDays - mLeaves);
-      mAbsent = isLast ? remAbsent : Math.min(room, remAbsent);
-      remAbsent -= mAbsent;
-    } else {
-      const signL = totalLeavesDelta < 0 ? -1 : 1;
-      const absRemL = Math.abs(remLeaves);
-      const takeL = isLast ? absRemL : Math.min(monthDays, absRemL);
-      mLeaves = signL * takeL;
-      remLeaves -= mLeaves;
-
-      const signA = totalAbsentDelta < 0 ? -1 : 1;
-      const absRemA = Math.abs(remAbsent);
-      const room = Math.max(0, monthDays - takeL);
-      const takeA = isLast ? absRemA : Math.min(room, absRemA);
-      mAbsent = signA * takeA;
-      remAbsent -= mAbsent;
+  if (quotaByYear && Object.keys(quotaByYear).length > 0) {
+    // Group months by year and distribute each year's exact appliedLeaves / appliedAbsent
+    const monthsByYear = new Map<number, Array<[string, number]>>();
+    for (const [mLabel, days] of entries) {
+      const yr = getMonthLabelYear(mLabel) ?? new Date(fromDate + "T00:00:00").getFullYear();
+      const arr = monthsByYear.get(yr) ?? [];
+      arr.push([mLabel, days]);
+      monthsByYear.set(yr, arr);
     }
 
-    if (totalPresentDelta !== 0) {
-      const signP = totalPresentDelta < 0 ? -1 : 1;
-      const absRemP = Math.abs(remPresent);
-      const takeP = isLast ? absRemP : Math.min(monthDays, absRemP);
-      mPresent = signP * takeP;
-      remPresent -= mPresent;
-    }
+    let remPresent = totalPresentDelta;
+    for (const [yr, yrMonths] of Array.from(monthsByYear.entries()).sort((a, b) => a[0] - b[0])) {
+      const yrQuota = quotaByYear[String(yr)];
+      let remL = yrQuota ? quotaSign * yrQuota.appliedLeaves : 0;
+      let remA = yrQuota ? quotaSign * yrQuota.appliedAbsent : 0;
 
-    await adjustMonthlyAttendance(userName, monthLabel, mLeaves, mAbsent, employeeCode);
-    if (mPresent !== 0) {
+      for (let i = 0; i < yrMonths.length; i += 1) {
+        const [mLabel, monthDays] = yrMonths[i];
+        const isLastInYear = i === yrMonths.length - 1;
+        let mLeaves = 0;
+        let mAbsent = 0;
+        if (remL >= 0 && remA >= 0) {
+          mLeaves = isLastInYear ? remL : Math.min(monthDays, remL);
+          remL -= mLeaves;
+          const room = Math.max(0, monthDays - mLeaves);
+          mAbsent = isLastInYear ? remA : Math.min(room, remA);
+          remA -= mAbsent;
+        } else {
+          const takeL = isLastInYear ? Math.abs(remL) : Math.min(monthDays, Math.abs(remL));
+          mLeaves = (remL < 0 ? -1 : 1) * takeL;
+          remL -= mLeaves;
+          const room = Math.max(0, monthDays - takeL);
+          const takeA = isLastInYear ? Math.abs(remA) : Math.min(room, Math.abs(remA));
+          mAbsent = (remA < 0 ? -1 : 1) * takeA;
+          remA -= mAbsent;
+        }
+
+        let mPresent = 0;
+        if (totalPresentDelta !== 0) {
+          const takeP = Math.min(monthDays, Math.abs(remPresent));
+          mPresent = (remPresent < 0 ? -1 : 1) * takeP;
+          remPresent -= mPresent;
+        }
+        monthAllocations.set(mLabel, { leaves: mLeaves, absent: mAbsent, present: mPresent });
+      }
+    }
+  } else {
+    let remLeaves = totalLeavesDelta;
+    let remAbsent = totalAbsentDelta;
+    let remPresent = totalPresentDelta;
+
+    for (let i = 0; i < entries.length; i += 1) {
+      const [monthLabel, monthDays] = entries[i];
+      const isLast = i === entries.length - 1;
+      let mLeaves = 0;
+      let mAbsent = 0;
+      let mPresent = 0;
+
+      if (totalLeavesDelta >= 0 && totalAbsentDelta >= 0) {
+        mLeaves = isLast ? remLeaves : Math.min(monthDays, remLeaves);
+        remLeaves -= mLeaves;
+        const room = Math.max(0, monthDays - mLeaves);
+        mAbsent = isLast ? remAbsent : Math.min(room, remAbsent);
+        remAbsent -= mAbsent;
+      } else {
+        const signL = totalLeavesDelta < 0 ? -1 : 1;
+        const absRemL = Math.abs(remLeaves);
+        const takeL = isLast ? absRemL : Math.min(monthDays, absRemL);
+        mLeaves = signL * takeL;
+        remLeaves -= mLeaves;
+
+        const signA = totalAbsentDelta < 0 ? -1 : 1;
+        const absRemA = Math.abs(remAbsent);
+        const room = Math.max(0, monthDays - takeL);
+        const takeA = isLast ? absRemA : Math.min(room, absRemA);
+        mAbsent = signA * takeA;
+        remAbsent -= mAbsent;
+      }
+
+      if (totalPresentDelta !== 0) {
+        const signP = totalPresentDelta < 0 ? -1 : 1;
+        const absRemP = Math.abs(remPresent);
+        const takeP = isLast ? absRemP : Math.min(monthDays, absRemP);
+        mPresent = signP * takeP;
+        remPresent -= mPresent;
+      }
+      monthAllocations.set(monthLabel, { leaves: mLeaves, absent: mAbsent, present: mPresent });
+    }
+  }
+
+  for (const [monthLabel] of entries) {
+    const alloc = monthAllocations.get(monthLabel) ?? { leaves: 0, absent: 0, present: 0 };
+    await adjustMonthlyAttendance(userName, monthLabel, alloc.leaves, alloc.absent, employeeCode);
+    if (alloc.present !== 0) {
       const docId = toDocId(monthLabel);
       const monthDoc = await getDoc<{ records: AttendanceRecord[] }>("monthlyAttendance", docId, true);
       if (monthDoc && Array.isArray(monthDoc.records)) {
         const updated = monthDoc.records.map((r) =>
           recordMatchesEmployee(r, userName, employeeCode)
-            ? { ...r, present: Math.max(0, (Number(r.present) || 0) + mPresent) }
+            ? { ...r, present: Math.max(0, (Number(r.present) || 0) + alloc.present) }
             : r
         );
         await updateDoc("monthlyAttendance", docId, {
           records: updated as unknown as Record<string, unknown>[],
         });
+        await syncMonthToYearHistoryIfPresent(monthLabel);
       }
     }
   }
@@ -295,6 +394,7 @@ async function applyDateStatusesAcrossMonths(params: {
     await updateDoc("monthlyAttendance", docId, {
       records: updated as unknown as Record<string, unknown>[],
     });
+    await syncMonthToYearHistoryIfPresent(monthLabel);
   }
 }
 
@@ -308,6 +408,7 @@ export async function applyLeaveDailyStatusAcrossMonths(params: {
   bankHolidays: string[];
   companyHolidays: string[];
   leaveType?: "SL" | "PL" | "CL" | "UL";
+  quotaByYear?: Record<string, { workingDays: number; appliedLeaves: number; appliedAbsent: number }>;
 }): Promise<void> {
   const {
     userName,
@@ -319,6 +420,7 @@ export async function applyLeaveDailyStatusAcrossMonths(params: {
     bankHolidays,
     companyHolidays,
     leaveType,
+    quotaByYear,
   } = params;
 
   const workingDates = listDateRange(fromDate, toDate).filter(
@@ -326,15 +428,35 @@ export async function applyLeaveDailyStatusAcrossMonths(params: {
   );
   if (workingDates.length === 0) return;
 
-  const paidSlots = status === "approved" && leaveType !== "UL" ? Math.max(0, Math.floor(appliedLeaves)) : 0;
-  const items: DailyStatusUpdateItem[] = workingDates.map((dateStr, idx) => {
-    const dayStatus: "leave" | "absent" = idx < paidSlots ? "leave" : "absent";
-    const validType =
-      dayStatus === "leave" && (leaveType === "SL" || leaveType === "PL" || leaveType === "CL")
-        ? leaveType
-        : undefined;
-    return { date: dateStr, status: dayStatus, leaveType: validType };
-  });
+  let items: DailyStatusUpdateItem[];
+  if (quotaByYear && Object.keys(quotaByYear).length > 0) {
+    const usedPaidPerYear = new Map<string, number>();
+    items = workingDates.map((dateStr) => {
+      const yr = dateStr.slice(0, 4);
+      const yrPaidAllowance =
+        status === "approved" && leaveType !== "UL"
+          ? Math.max(0, Math.floor(quotaByYear[yr]?.appliedLeaves ?? 0))
+          : 0;
+      const used = usedPaidPerYear.get(yr) ?? 0;
+      const dayStatus: "leave" | "absent" = used < yrPaidAllowance ? "leave" : "absent";
+      if (dayStatus === "leave") usedPaidPerYear.set(yr, used + 1);
+      const validType =
+        dayStatus === "leave" && (leaveType === "SL" || leaveType === "PL" || leaveType === "CL")
+          ? leaveType
+          : undefined;
+      return { date: dateStr, status: dayStatus, leaveType: validType };
+    });
+  } else {
+    const paidSlots = status === "approved" && leaveType !== "UL" ? Math.max(0, Math.floor(appliedLeaves)) : 0;
+    items = workingDates.map((dateStr, idx) => {
+      const dayStatus: "leave" | "absent" = idx < paidSlots ? "leave" : "absent";
+      const validType =
+        dayStatus === "leave" && (leaveType === "SL" || leaveType === "PL" || leaveType === "CL")
+          ? leaveType
+          : undefined;
+      return { date: dateStr, status: dayStatus, leaveType: validType };
+    });
+  }
 
   await applyDateStatusesAcrossMonths({ userName, employeeCode, items, bankHolidays, companyHolidays });
 }

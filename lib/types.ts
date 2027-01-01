@@ -61,6 +61,7 @@ export interface LeaveRequest {
   unpaidDays?: number;
   appliedLeaves?: number;
   appliedAbsent?: number;
+  quotaByYear?: Record<string, { workingDays: number; appliedLeaves: number; appliedAbsent: number }>;
   adminHidden?: boolean;
   employeeHidden?: boolean;
 }

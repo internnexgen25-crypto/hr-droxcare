@@ -110,6 +110,53 @@ export function countWorkingDaysByMonth(
   return byMonth;
 }
 
+/**
+ * Extract integer year from a YYYY-MM-DD date string safely without timezone drift.
+ */
+export function getDateYear(dateStr?: string | null, fallback = new Date().getFullYear()): number {
+  const match = String(dateStr ?? "").trim().match(/^(\d{4})-/);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed > 1900 && parsed < 3000) return parsed;
+  }
+  const d = new Date(String(dateStr ?? "") + "T00:00:00");
+  return !isNaN(d.getTime()) ? d.getFullYear() : fallback;
+}
+
+/**
+ * Count working days per calendar year across a date range (e.g., { 2026 => 2, 2027 => 1 }),
+ * excluding Sundays and configured bank/company holidays.
+ */
+export function countWorkingDaysByYear(
+  fromDate: string,
+  toDate: string,
+  bankHolidays: string[] = [],
+  companyHolidays: string[] = []
+): Map<number, number> {
+  const byYear = new Map<number, number>();
+  if (!fromDate || !toDate) return byYear;
+  const [safeFrom, safeTo] = fromDate <= toDate ? [fromDate, toDate] : [toDate, fromDate];
+  const end = new Date(safeTo + "T00:00:00");
+  const current = new Date(safeFrom + "T00:00:00");
+  if (isNaN(end.getTime()) || isNaN(current.getTime())) return byYear;
+
+  const bankSet = new Set(bankHolidays);
+  const companySet = new Set(companyHolidays);
+
+  while (current <= end) {
+    const yyyy = current.getFullYear();
+    const mm = String(current.getMonth() + 1).padStart(2, "0");
+    const dd = String(current.getDate()).padStart(2, "0");
+    const dateStr = `${yyyy}-${mm}-${dd}`;
+    const isHoliday = bankSet.has(dateStr) || companySet.has(dateStr) || isPredefinedBankHoliday(dateStr);
+    if (!isHoliday) {
+      byYear.set(yyyy, (byYear.get(yyyy) ?? 0) + 1);
+    }
+    current.setDate(current.getDate() + 1);
+  }
+  return byYear;
+}
+
 export interface EmployeeLeaveStats {
   annualLimit: number;
   annualTaken: number;
@@ -129,6 +176,7 @@ export interface EmployeeLeaveStats {
 
 export interface CalculateLeaveStatsParams {
   employeeName: string;
+  employeeCode?: string;
   userId?: string;
   userTotalLeaves?: number;
   policies?: Policies | { annualLeaves?: number; sickLeaves?: number; paidLeaves?: number; casualLeaves?: number; bankHolidays?: string[]; companyHolidays?: string[] } | null;
@@ -164,6 +212,7 @@ export function listDateRange(fromDate: string, toDate: string): string[] {
  */
 export function calculateEmployeeLeaveStats({
   employeeName,
+  employeeCode,
   userId,
   userTotalLeaves,
   policies,
@@ -173,6 +222,12 @@ export function calculateEmployeeLeaveStats({
   monthFilter = null,
 }: CalculateLeaveStatsParams): EmployeeLeaveStats {
   const normTargetName = normalizeName(employeeName);
+  const normTargetCode = String(employeeCode ?? "").trim().toLowerCase();
+  const hasValidTargetCode =
+    Boolean(normTargetCode) &&
+    normTargetCode !== "—" &&
+    normTargetCode !== "-" &&
+    normTargetCode !== "n/a";
   const annualLimit = getEmployeeLeaveLimit({ totalLeaves: userTotalLeaves }, policies);
   const slLimit = typeof (policies as any)?.sickLeaves === "number" ? (policies as any).sickLeaves : 6;
   const plLimit = typeof (policies as any)?.paidLeaves === "number" ? (policies as any).paidLeaves : 12;
@@ -214,7 +269,9 @@ export function calculateEmployeeLeaveStats({
     const dim = !isNaN(d.getTime()) ? new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() : 31;
 
     for (const r of m.records || []) {
-      if (normalizeName(r.employeeName) !== normTargetName) continue;
+      const recCode = String(r.employeeCode ?? "").trim().toLowerCase();
+      const codeMatch = hasValidTargetCode && recCode && recCode === normTargetCode;
+      if (!codeMatch && normalizeName(r.employeeName) !== normTargetName) continue;
 
       let monthLeaves = 0;
       if (r.daily && r.daily.length > 0) {
@@ -316,5 +373,266 @@ export function calculateEmployeeLeaveStats({
 
 export function toDocId(monthLabel: string): string {
   return monthLabel.replace(/\s+/g, "-");
+}
+
+export interface LeaveYearAllocation {
+  year: number;
+  workingDays: number;
+  stats: EmployeeLeaveStats;
+  appliedLeaves: number;
+  appliedAbsent: number;
+  typeRemainingBefore: number;
+  typeLimit: number;
+}
+
+export interface YearAwareLeaveAllocationResult {
+  primaryYear: number;
+  totalWorkingDays: number;
+  appliedLeaves: number;
+  appliedAbsent: number;
+  quotaByYear: Record<string, { workingDays: number; appliedLeaves: number; appliedAbsent: number }>;
+  perYear: LeaveYearAllocation[];
+  errorMessage?: string;
+  warningMessage?: string;
+  exceedsOnlyQuota: boolean;
+}
+
+/**
+ * Evaluate a leave request (`fromDate`..`toDate`) against each spanned calendar year's
+ * own leave quota (so 2026 dates cut from the 2026 old quota, 2027 from 2027, and cross-year
+ * leaves split accurately across both years).
+ */
+export function computeYearAwareLeaveAllocation(params: {
+  employeeName: string;
+  employeeCode?: string;
+  userId?: string;
+  userTotalLeaves?: number;
+  policies?: CalculateLeaveStatsParams["policies"];
+  monthlyAttendance: MonthlyAttendanceData[];
+  leaveRequests?: LeaveRequest[];
+  fromDate: string;
+  toDate: string;
+  leaveType: "SL" | "PL" | "CL" | "UL";
+  excludeLeaveId?: string;
+}): YearAwareLeaveAllocationResult {
+  const {
+    employeeName,
+    employeeCode,
+    userId,
+    userTotalLeaves,
+    policies,
+    monthlyAttendance,
+    leaveRequests = [],
+    fromDate,
+    toDate,
+    leaveType,
+    excludeLeaveId,
+  } = params;
+
+  const bankHolidays = policies?.bankHolidays ?? [];
+  const companyHolidays = policies?.companyHolidays ?? [];
+  const byYear = countWorkingDaysByYear(fromDate, toDate, bankHolidays, companyHolidays);
+  const filteredRequests = excludeLeaveId
+    ? leaveRequests.filter((l) => l.id !== excludeLeaveId)
+    : leaveRequests;
+
+  const primaryYear = getDateYear(fromDate);
+  if (byYear.size === 0) {
+    const fallbackStats = calculateEmployeeLeaveStats({
+      employeeName,
+      employeeCode,
+      userId,
+      userTotalLeaves,
+      policies,
+      monthlyAttendance,
+      leaveRequests: filteredRequests,
+      targetYear: primaryYear,
+    });
+    const fallbackType = leaveType === "UL" ? "PL" : leaveType;
+    return {
+      primaryYear,
+      totalWorkingDays: 0,
+      appliedLeaves: 0,
+      appliedAbsent: 0,
+      quotaByYear: {},
+      perYear: [
+        {
+          year: primaryYear,
+          workingDays: 0,
+          stats: fallbackStats,
+          appliedLeaves: 0,
+          appliedAbsent: 0,
+          typeRemainingBefore: fallbackStats.byType[fallbackType].remaining,
+          typeLimit: fallbackStats.byType[fallbackType].limit,
+        },
+      ],
+      exceedsOnlyQuota: false,
+    };
+  }
+
+  const perYear: LeaveYearAllocation[] = [];
+  const quotaByYear: Record<string, { workingDays: number; appliedLeaves: number; appliedAbsent: number }> = {};
+  let totalWorkingDays = 0;
+  let totalAppliedLeaves = 0;
+  let totalAppliedAbsent = 0;
+  let errorMessage: string | undefined;
+  const warningParts: string[] = [];
+
+  for (const [yr, yrDays] of Array.from(byYear.entries()).sort((a, b) => a[0] - b[0])) {
+    const stats = calculateEmployeeLeaveStats({
+      employeeName,
+      employeeCode,
+      userId,
+      userTotalLeaves,
+      policies,
+      monthlyAttendance,
+      leaveRequests: filteredRequests,
+      targetYear: yr,
+    });
+
+    totalWorkingDays += yrDays;
+
+    if (leaveType === "UL") {
+      quotaByYear[String(yr)] = { workingDays: yrDays, appliedLeaves: 0, appliedAbsent: yrDays };
+      totalAppliedAbsent += yrDays;
+      perYear.push({
+        year: yr,
+        workingDays: yrDays,
+        stats,
+        appliedLeaves: 0,
+        appliedAbsent: yrDays,
+        typeRemainingBefore: stats.byType.PL.remaining,
+        typeLimit: stats.plLimit,
+      });
+      if (stats.byType.PL.remaining <= 0) {
+        warningParts.push(
+          `${yr} Paid Leave quota is exhausted (0 / ${stats.plLimit} left). ${yrDays} day(s) in ${yr} will count as Unpaid Leave (Loss of Pay).`
+        );
+      }
+      continue;
+    }
+
+    const typeInfo = stats.byType[leaveType];
+    const allowedCap = Math.min(stats.annualRemaining, typeInfo.remaining);
+    const yrPaid = Math.min(yrDays, Math.max(0, allowedCap));
+    const yrUnpaid = Math.max(0, yrDays - yrPaid);
+
+    if ((leaveType === "SL" || leaveType === "CL") && !errorMessage) {
+      const typeLabel = leaveType === "SL" ? "Sick Leave (SL)" : "Casual Leave (CL)";
+      if (typeInfo.remaining <= 0) {
+        errorMessage = `${typeLabel} quota for ${yr} is exhausted (0 / ${typeInfo.limit} left). Select Paid Leave to apply beyond quota as Unpaid Leave.`;
+      } else if (yrDays > typeInfo.remaining) {
+        errorMessage = `${typeLabel} limit exceeded for ${yr}. You have ${typeInfo.remaining} day(s) remaining (${typeInfo.taken}/${typeInfo.limit} used in ${yr}). Select Paid Leave if you want beyond-quota days as Unpaid Leave.`;
+      }
+    }
+
+    if (leaveType === "PL" && yrUnpaid > 0) {
+      if (typeInfo.remaining <= 0) {
+        warningParts.push(
+          `${yr} Paid Leave quota is exhausted (0 / ${stats.plLimit} left). ${yrDays} day(s) in ${yr} will automatically count as Unpaid Leave (Loss of Pay).`
+        );
+      } else {
+        warningParts.push(
+          `Only ${typeInfo.remaining} Paid Leave day(s) left in ${yr}. The remaining ${yrUnpaid} day(s) in ${yr} will automatically count as Unpaid Leave (Loss of Pay).`
+        );
+      }
+    }
+
+    quotaByYear[String(yr)] = {
+      workingDays: yrDays,
+      appliedLeaves: yrPaid,
+      appliedAbsent: yrUnpaid,
+    };
+    totalAppliedLeaves += yrPaid;
+    totalAppliedAbsent += yrUnpaid;
+    perYear.push({
+      year: yr,
+      workingDays: yrDays,
+      stats,
+      appliedLeaves: yrPaid,
+      appliedAbsent: yrUnpaid,
+      typeRemainingBefore: typeInfo.remaining,
+      typeLimit: typeInfo.limit,
+    });
+  }
+
+  return {
+    primaryYear,
+    totalWorkingDays,
+    appliedLeaves: totalAppliedLeaves,
+    appliedAbsent: totalAppliedAbsent,
+    quotaByYear,
+    perYear,
+    ...(errorMessage ? { errorMessage } : {}),
+    ...(warningParts.length > 0 ? { warningMessage: warningParts.join(" ") } : {}),
+    exceedsOnlyQuota: totalAppliedAbsent > 0,
+  };
+}
+
+/**
+ * Determine how much of a leave request's `leaves` / `absent` impact belongs to a specific
+ * calendar year (used so `users.leavesTaken` / `users.absentDays` ONLY reflect current-year leaves
+ * and 2026 leaves never deduct from 2027's user counters).
+ */
+export function getLeaveYearImpact(params: {
+  leave: {
+    fromDate: string;
+    toDate: string;
+    status?: string;
+    appliedLeaves?: number;
+    appliedAbsent?: number;
+    quotaByYear?: Record<string, { workingDays: number; appliedLeaves: number; appliedAbsent: number }>;
+  };
+  targetYear: number;
+  bankHolidays?: string[];
+  companyHolidays?: string[];
+  annualCap?: number;
+}): { leaves: number; absent: number } {
+  const { leave, targetYear, bankHolidays = [], companyHolidays = [], annualCap = Number.MAX_SAFE_INTEGER } = params;
+  const yearEntry = leave.quotaByYear?.[String(targetYear)];
+  if (yearEntry) {
+    return {
+      leaves: Math.max(0, Number(yearEntry.appliedLeaves) || 0),
+      absent: Math.max(0, Number(yearEntry.appliedAbsent) || 0),
+    };
+  }
+
+  const byYear = countWorkingDaysByYear(leave.fromDate, leave.toDate, bankHolidays, companyHolidays);
+  const yearWorking = byYear.get(targetYear) ?? 0;
+  if (yearWorking <= 0) return { leaves: 0, absent: 0 };
+
+  const totalWorking = Array.from(byYear.values()).reduce((s, n) => s + n, 0);
+  const totalLeaves =
+    typeof leave.appliedLeaves === "number"
+      ? leave.appliedLeaves
+      : leave.status === "approved"
+      ? Math.min(totalWorking, annualCap)
+      : 0;
+  const totalAbsent =
+    typeof leave.appliedAbsent === "number"
+      ? leave.appliedAbsent
+      : leave.status === "approved"
+      ? Math.max(0, totalWorking - totalLeaves)
+      : leave.status === "rejected"
+      ? totalWorking
+      : 0;
+
+  if (byYear.size === 1) {
+    return { leaves: totalLeaves, absent: totalAbsent };
+  }
+
+  // Fallback proportional split for legacy cross-year requests without quotaByYear
+  const sortedYears = Array.from(byYear.entries()).sort((a, b) => a[0] - b[0]);
+  let remL = totalLeaves;
+  let remA = totalAbsent;
+  for (const [yr, days] of sortedYears) {
+    const takeL = Math.min(days, remL);
+    remL -= takeL;
+    const room = Math.max(0, days - takeL);
+    const takeA = Math.min(room, remA);
+    remA -= takeA;
+    if (yr === targetYear) return { leaves: takeL, absent: takeA };
+  }
+  return { leaves: 0, absent: 0 };
 }
 

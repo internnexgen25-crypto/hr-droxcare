@@ -1701,7 +1701,9 @@ export default function AdminPage() {
     try {
       const targetUser = params.user;
       const nameNorm = normalizeName(targetUser?.name || params.empName);
-      const reportYear = new Date().getFullYear();
+      const reportYear = empMonthFilter
+        ? new Date("01 " + empMonthFilter).getFullYear()
+        : new Date().getFullYear();
 
       const sortedMonths = [...monthlyAttendance].sort(
         (a, b) => new Date("01 " + a.monthLabel).getTime() - new Date("01 " + b.monthLabel).getTime()
@@ -6143,6 +6145,9 @@ export default function AdminPage() {
                                   <span className={`text-[11px] font-semibold whitespace-nowrap ${
                                     remForType <= 0 ? "text-rose-600" : "text-gray-500"
                                   }`}>
+                                    {leave.fromDate && new Date(leave.fromDate + "T00:00:00").getFullYear() < new Date().getFullYear()
+                                      ? `${new Date(leave.fromDate + "T00:00:00").getFullYear()} Quota: `
+                                      : ""}
                                     {remForType}/{limitForType} left {remForType <= 0 ? "• Over" : ""}
                                   </span>
                                 ) : null}
@@ -10399,7 +10404,9 @@ export default function AdminPage() {
             (emp as any)?.empCode ||
             selectedEmpDetail.empCode ||
             "—";
-          const reportYear = new Date().getFullYear();
+          const reportYear = empMonthFilter
+            ? new Date("01 " + empMonthFilter).getFullYear()
+            : new Date().getFullYear();
           const salarySummary = getEmployeeSalarySummary(
             emp ?? {
               id: empCode,

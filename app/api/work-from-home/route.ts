@@ -88,14 +88,26 @@ async function adjustMonthlyAttendance(
   monthLabel: string,
   deltaPresent: number,
   deltaLeaves = 0,
-  deltaAbsent = 0
+  deltaAbsent = 0,
+  employeeCode?: string
 ): Promise<void> {
   const docId = toDocId(monthLabel);
   let monthDoc = await getDoc<{ monthLabel: string; rawRange: string; fileName: string; records: AttRecord[] }>("monthlyAttendance", docId, true);
 
+  const codeNorm = String(employeeCode ?? "").trim().toLowerCase();
+  const hasCode = Boolean(codeNorm) && codeNorm !== "—" && codeNorm !== "-" && codeNorm !== "n/a";
+  const matchesRec = (r: Pick<AttRecord, "employeeCode" | "employeeName">) => {
+    const rc = String(r.employeeCode ?? "").trim().toLowerCase();
+    if (hasCode && rc && rc === codeNorm) return true;
+    return normalizeName(r.employeeName) === normalizeName(userName);
+  };
+
   if (!monthDoc) {
-    // Build a zero-filled roster from the most recent uploaded month
+    // Build a zero-filled roster from the chronologically latest uploaded month
     const allMonths = await getCollection<{ monthLabel: string; rawRange: string; fileName: string; records: AttRecord[] }>("monthlyAttendance", undefined, true);
+    allMonths.sort(
+      (a, b) => new Date("01 " + a.monthLabel).getTime() - new Date("01 " + b.monthLabel).getTime()
+    );
     const lastMonth = allMonths.length > 0 ? allMonths[allMonths.length - 1] : null;
     const templateRecords: AttRecord[] = (lastMonth?.records ?? []).map((r) => ({
       ...r,
@@ -105,9 +117,8 @@ async function adjustMonthlyAttendance(
       balance: 0,
     }));
     // Ensure the employee exists in the list
-    const nameLower = normalizeName(userName);
-    if (!templateRecords.some((r) => normalizeName(r.employeeName) === nameLower)) {
-      templateRecords.push({ employeeCode: "—", employeeName: userName, present: 0, absent: 0, leaves: 0, balance: 0 });
+    if (!templateRecords.some(matchesRec)) {
+      templateRecords.push({ employeeCode: employeeCode || "—", employeeName: userName, present: 0, absent: 0, leaves: 0, balance: 0 });
     }
     await updateDoc("monthlyAttendance", docId, { monthLabel, rawRange: "", fileName: "wfh-generated", records: templateRecords as unknown as Record<string, unknown>[] });
     monthDoc = await getDoc("monthlyAttendance", docId, true);
@@ -115,14 +126,13 @@ async function adjustMonthlyAttendance(
 
   if (!monthDoc) return;
 
-  const nameLower = normalizeName(userName);
   const records = Array.isArray(monthDoc.records) ? (monthDoc.records as AttRecord[]) : [];
-  const matching = records.filter((r) => normalizeName(r.employeeName) === nameLower);
-  const nonMatching = records.filter((r) => normalizeName(r.employeeName) !== nameLower);
+  const matching = records.filter(matchesRec);
+  const nonMatching = records.filter((r) => !matchesRec(r));
 
   if (matching.length === 0) {
     nonMatching.push({
-      employeeCode: "—",
+      employeeCode: employeeCode || "—",
       employeeName: userName,
       present: Math.max(0, deltaPresent),
       absent: Math.max(0, deltaAbsent),
@@ -628,21 +638,25 @@ export async function PATCH(req: NextRequest) {
 
         const overlapLeaves = Math.min(appliedLeaves, overlapWorking);
         const overlapAbsent = Math.max(0, overlapWorking - overlapLeaves);
+        const overlapYear = new Date(overlap[0] + "T00:00:00").getFullYear();
+        const isCurrentCalendarYear = overlapYear === new Date().getFullYear();
 
-        if (leave.status === "approved") {
-          if (overlapLeaves > 0) await incrementField("users", String(leave.userId), "leavesTaken", -overlapLeaves);
-          if (overlapAbsent > 0) await incrementField("users", String(leave.userId), "absentDays", -overlapAbsent);
-        } else if (leave.status === "rejected") {
-          if (overlapAbsent > 0) await incrementField("users", String(leave.userId), "absentDays", -overlapAbsent);
+        if (isCurrentCalendarYear) {
+          if (leave.status === "approved") {
+            if (overlapLeaves > 0) await incrementField("users", String(leave.userId), "leavesTaken", -overlapLeaves);
+            if (overlapAbsent > 0) await incrementField("users", String(leave.userId), "absentDays", -overlapAbsent);
+          } else if (leave.status === "rejected") {
+            if (overlapAbsent > 0) await incrementField("users", String(leave.userId), "absentDays", -overlapAbsent);
+          }
         }
 
-        const userDoc = await getDoc<{ name: string }>("users", String(leave.userId), true);
+        const userDoc = await getDoc<{ name: string; employeeCode?: string; empCode?: string }>("users", String(leave.userId), true);
         if (userDoc?.name) {
           const targetMonth = toMonthLabel(overlap[0]);
           if (leave.status === "approved") {
-            await adjustMonthlyAttendance(userDoc.name, targetMonth, 0, -overlapLeaves, -overlapAbsent);
+            await adjustMonthlyAttendance(userDoc.name, targetMonth, 0, -overlapLeaves, -overlapAbsent, userDoc.employeeCode || userDoc.empCode);
           } else if (leave.status === "rejected") {
-            await adjustMonthlyAttendance(userDoc.name, targetMonth, 0, 0, -overlapAbsent);
+            await adjustMonthlyAttendance(userDoc.name, targetMonth, 0, 0, -overlapAbsent, userDoc.employeeCode || userDoc.empCode);
           }
         }
 

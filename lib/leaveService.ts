@@ -15,7 +15,9 @@ import {
 import { recordAuditLog } from "@/lib/auditLogger";
 import {
   calculateEmployeeLeaveStats,
+  computeYearAwareLeaveAllocation,
   countWorkingDays,
+  getDateYear,
   getEmployeeLeaveLimit,
 } from "@/lib/leaveCalculation";
 import {
@@ -126,67 +128,79 @@ export async function processLeaveAction(
 
     let appliedLeaves = 0;
     let appliedAbsent = 0;
+    let quotaByYear: Record<string, { workingDays: number; appliedLeaves: number; appliedAbsent: number }> = {};
 
-    const fromDateObj = new Date(leaveRequest.fromDate + "T00:00:00");
+    const allMonthly = await getCollection<MonthlyAttendanceData>("monthlyAttendance", undefined, true);
+    const allLeaves = await getCollection<LeaveRequest>("leaveRequests", undefined, true);
+    const currentCalendarYear = new Date().getFullYear();
 
     if (action === "approve") {
-      if (reqLeaveType === "UL") {
-        appliedLeaves = 0;
-        appliedAbsent = workingDays;
-      } else {
-        const allMonthly = await getCollection<MonthlyAttendanceData>("monthlyAttendance", undefined, true);
-        const allLeaves = await getCollection<LeaveRequest>("leaveRequests", undefined, true);
+      const allocation = computeYearAwareLeaveAllocation({
+        employeeName: employeeDisplayName,
+        employeeCode,
+        userId: leaveRequest.userId,
+        userTotalLeaves: user?.totalLeaves,
+        policies: policiesDoc,
+        monthlyAttendance: allMonthly,
+        leaveRequests: allLeaves,
+        fromDate: leaveRequest.fromDate,
+        toDate: leaveRequest.toDate,
+        leaveType: reqLeaveType,
+        excludeLeaveId: tokenData.leaveRequestId,
+      });
 
-        const stats = calculateEmployeeLeaveStats({
-          employeeName: employeeDisplayName,
-          userId: leaveRequest.userId,
-          userTotalLeaves: user?.totalLeaves,
-          policies: policiesDoc,
-          monthlyAttendance: allMonthly,
-          leaveRequests: allLeaves.filter((l) => l.id !== tokenData.leaveRequestId),
-          targetYear: !isNaN(fromDateObj.getTime()) ? fromDateObj.getFullYear() : new Date().getFullYear(),
-        });
-
-        const typeRemaining =
-          reqLeaveType === "PL"
-            ? stats.byType.PL.remaining
-            : reqLeaveType === "SL"
-            ? stats.byType.SL.remaining
-            : stats.byType.CL.remaining;
-        const allowedCap = Math.min(stats.annualRemaining, typeRemaining);
-
-        appliedLeaves = Math.min(workingDays, Math.max(0, allowedCap));
-        appliedAbsent = Math.max(0, workingDays - appliedLeaves);
-      }
+      appliedLeaves = allocation.appliedLeaves;
+      appliedAbsent = allocation.appliedAbsent;
+      quotaByYear = allocation.quotaByYear;
 
       await updateDoc("leaveRequests", tokenData.leaveRequestId, {
         status: "approved",
         appliedLeaves,
         appliedAbsent,
+        quotaByYear,
+        year: getDateYear(leaveRequest.fromDate),
         reviewedBy: adminName,
         reviewedAt: new Date().toISOString(),
       });
 
-      if (appliedLeaves > 0) {
-        await incrementField("users", leaveRequest.userId, "leavesTaken", appliedLeaves);
+      const currentYearImpact = quotaByYear[String(currentCalendarYear)];
+      if (currentYearImpact?.appliedLeaves && currentYearImpact.appliedLeaves > 0) {
+        await incrementField("users", leaveRequest.userId, "leavesTaken", currentYearImpact.appliedLeaves);
       }
-      if (appliedAbsent > 0) {
-        await incrementField("users", leaveRequest.userId, "absentDays", appliedAbsent);
+      if (currentYearImpact?.appliedAbsent && currentYearImpact.appliedAbsent > 0) {
+        await incrementField("users", leaveRequest.userId, "absentDays", currentYearImpact.appliedAbsent);
       }
     } else {
+      const allocation = computeYearAwareLeaveAllocation({
+        employeeName: employeeDisplayName,
+        employeeCode,
+        userId: leaveRequest.userId,
+        userTotalLeaves: user?.totalLeaves,
+        policies: policiesDoc,
+        monthlyAttendance: allMonthly,
+        leaveRequests: [],
+        fromDate: leaveRequest.fromDate,
+        toDate: leaveRequest.toDate,
+        leaveType: "UL",
+      });
+
       appliedLeaves = 0;
       appliedAbsent = workingDays;
+      quotaByYear = allocation.quotaByYear;
 
       await updateDoc("leaveRequests", tokenData.leaveRequestId, {
         status: "rejected",
         appliedLeaves: 0,
         appliedAbsent,
+        quotaByYear,
+        year: getDateYear(leaveRequest.fromDate),
         reviewedBy: adminName,
         reviewedAt: new Date().toISOString(),
       });
 
-      if (appliedAbsent > 0) {
-        await incrementField("users", leaveRequest.userId, "absentDays", appliedAbsent);
+      const currentYearImpact = quotaByYear[String(currentCalendarYear)];
+      if (currentYearImpact?.appliedAbsent && currentYearImpact.appliedAbsent > 0) {
+        await incrementField("users", leaveRequest.userId, "absentDays", currentYearImpact.appliedAbsent);
       }
     }
 
@@ -199,6 +213,8 @@ export async function processLeaveAction(
       companyHolidays,
       totalLeavesDelta: appliedLeaves,
       totalAbsentDelta: appliedAbsent,
+      quotaByYear,
+      quotaSign: 1,
     });
     await applyLeaveDailyStatusAcrossMonths({
       userName: employeeDisplayName,
@@ -210,6 +226,7 @@ export async function processLeaveAction(
       bankHolidays,
       companyHolidays,
       leaveType: reqLeaveType,
+      quotaByYear,
     });
 
     // Send status email to employee (non-blocking)

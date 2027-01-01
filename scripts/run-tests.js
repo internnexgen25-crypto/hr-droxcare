@@ -1841,6 +1841,83 @@ console.log("[PASS] leave quota & exhaustion capping tests");
   const resetSrc = fs.readFileSync(path.join(process.cwd(), "app/api/reset/route.ts"), "utf8");
   assert(!resetSrc.includes('deleteDoc("monthlyAttendance"'), "Year reset must not delete monthlyAttendance");
   console.log("[PASS] Complete employee code mapping, sorting & non-destructive year-reset tests");
+
+  // 42. Year-aware 2026 vs 2027 leave quota allocation tests (cut 2026 dates from old 2026 quota)
+  const testPolicies2026 = {
+    annualLeaves: 22,
+    paidLeaves: 12,
+    sickLeaves: 6,
+    casualLeaves: 4,
+    bankHolidays: [],
+    companyHolidays: [],
+  };
+  const sampleMonthly2026 = [
+    {
+      monthLabel: "Oct 2026",
+      fileName: "oct.xlsx",
+      rawRange: "",
+      records: [
+        { employeeCode: "6", employeeName: "DHARAM MEHRA", present: 20, absent: 0, leaves: 11 },
+      ],
+    },
+    {
+      monthLabel: "Jan 2027",
+      fileName: "jan.xlsx",
+      rawRange: "",
+      records: [
+        { employeeCode: "6", employeeName: "DHARAM MEHRA", present: 20, absent: 0, leaves: 0 },
+      ],
+    },
+  ];
+  // 2026 PL used 11 of 12 -> 1 PL left in 2026, while 2027 has full 12 PL left!
+  const alloc2026Only = leaveCalcMod.computeYearAwareLeaveAllocation({
+    employeeName: "DHARAM MEHRA",
+    employeeCode: "6",
+    userId: "u-dharam",
+    policies: testPolicies2026,
+    monthlyAttendance: sampleMonthly2026,
+    leaveRequests: [],
+    fromDate: "2026-12-28",
+    toDate: "2026-12-29", // Mon-Tue = 2 working days in 2026
+    leaveType: "PL",
+  });
+  assert.strictEqual(alloc2026Only.primaryYear, 2026);
+  assert.strictEqual(alloc2026Only.appliedLeaves, 1, "Only 1 PL remains in 2026 old quota");
+  assert.strictEqual(alloc2026Only.appliedAbsent, 1, "Second day overflows 2026 quota to Unpaid/Absent");
+  assert.deepStrictEqual(alloc2026Only.quotaByYear["2026"], { workingDays: 2, appliedLeaves: 1, appliedAbsent: 1 });
+  assert.strictEqual(alloc2026Only.quotaByYear["2027"], undefined, "Must NOT deduct from 2027 quota");
+
+  // Cross-year range: 2026-12-31 (Thu, 1d in 2026) -> 2027-01-02 (Sat, 1d in 2027; Jan 1 is New Year holiday)
+  // Expect 1d cut from 2026 PL (1 remaining) and 1d cut from 2027 PL (12 remaining)
+  const allocCrossYear = leaveCalcMod.computeYearAwareLeaveAllocation({
+    employeeName: "DHARAM MEHRA",
+    employeeCode: "6",
+    userId: "u-dharam",
+    policies: testPolicies2026,
+    monthlyAttendance: sampleMonthly2026,
+    leaveRequests: [],
+    fromDate: "2026-12-31",
+    toDate: "2027-01-02",
+    leaveType: "PL",
+  });
+  assert.deepStrictEqual(allocCrossYear.quotaByYear["2026"], { workingDays: 1, appliedLeaves: 1, appliedAbsent: 0 });
+  assert.deepStrictEqual(allocCrossYear.quotaByYear["2027"], { workingDays: 1, appliedLeaves: 1, appliedAbsent: 0 });
+  assert.strictEqual(
+    leaveCalcMod.getLeaveYearImpact({
+      leave: { fromDate: "2026-12-31", toDate: "2027-01-02", status: "approved", quotaByYear: allocCrossYear.quotaByYear },
+      targetYear: 2027,
+    }).leaves,
+    1
+  );
+  assert.strictEqual(
+    leaveCalcMod.getLeaveYearImpact({
+      leave: { fromDate: "2026-12-28", toDate: "2026-12-29", status: "approved", quotaByYear: alloc2026Only.quotaByYear },
+      targetYear: 2027,
+    }).leaves,
+    0,
+    "Pure 2026 leave must have 0 impact on 2027 user counter"
+  );
+  console.log("[PASS] Year-aware 2026 old quota & cross-year leave allocation tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

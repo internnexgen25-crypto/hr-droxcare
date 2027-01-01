@@ -21,7 +21,7 @@ import { ChangePasswordCard } from "@/app/components/ChangePasswordCard";
 import { EmployeeDocumentsAndLettersPanel } from "@/app/components/EmployeeDocumentsAndLettersPanel";
 import EmployeeBiometricLogCard from "@/app/components/EmployeeBiometricLogCard";
 import { AttendanceDayEntry, MonthlyAttendanceData } from "@/types/attendance";
-import { calculateEmployeeLeaveStats } from "@/lib/leaveCalculation";
+import { calculateEmployeeLeaveStats, computeYearAwareLeaveAllocation, getDateYear } from "@/lib/leaveCalculation";
 import { mergeNormalizedAttendanceRecords, safeLeavesCount } from "@/lib/attendanceCount";
 import { createEmployeeReportPdfBytes } from "@/lib/employeeReportPdf";
 import { createEmployeeMonthlyAttendancePdfBytes, fetchPublicAssetBytes } from "@/lib/attendanceReportPdf";
@@ -124,6 +124,7 @@ export default function EmployeePage() {
   const [deleteReason, setDeleteReason] = useState("");
   const [submittingDelete, setSubmittingDelete] = useState(false);
   const [leaveFilter, setLeaveFilter] = useState<"all" | "pending" | "approved" | "rejected" | "deleted">("all");
+  const [leaveQuotaYearView, setLeaveQuotaYearView] = useState<number | null>(null);
   const [leaveBulkDeleting, setLeaveBulkDeleting] = useState(false);
   const [showLeaveBulkDeleteConfirm, setShowLeaveBulkDeleteConfirm] = useState(false);
 
@@ -397,41 +398,26 @@ export default function EmployeePage() {
       return;
     }
 
-    // Use unified leave balance (leaveStats computed from attendance + leaveRequests)
-    const usedAnnual = leaveStats.annualTaken;
-    const formAnnualLimit: number | null = leaveStats.annualLimit;
+    const allocation = computeYearAwareLeaveAllocation({
+      employeeName: currentUser.name ?? "",
+      employeeCode: currentUser.employeeCode || currentUser.empCode,
+      userId: currentUser.id,
+      userTotalLeaves: currentUser.totalLeaves,
+      policies,
+      monthlyAttendance,
+      leaveRequests: myLeaves,
+      fromDate: leaveForm.fromDate,
+      toDate: leaveForm.toDate,
+      leaveType: leaveForm.leaveType,
+    });
 
-    if (leaveForm.leaveType === "SL" || leaveForm.leaveType === "CL") {
-      const typeInfo = leaveStats.byType[leaveForm.leaveType];
-      const typeLabel = leaveForm.leaveType === "SL" ? "Sick Leave (SL)" : "Casual Leave (CL)";
-      if (typeInfo && typeInfo.remaining <= 0) {
-        setLeaveMsg(`${typeLabel} quota is exhausted (0 / ${typeInfo.limit} left). Select Paid Leave to apply beyond quota as Unpaid Leave.`);
-        setSubmittingLeave(false);
-        return;
-      }
-      if (typeInfo && requestedDays > typeInfo.remaining) {
-        setLeaveMsg(`${typeLabel} limit exceeded. You have ${typeInfo.remaining} day(s) remaining (${typeInfo.taken}/${typeInfo.limit} used).`);
-        setSubmittingLeave(false);
-        return;
-      }
+    if (allocation.errorMessage) {
+      setLeaveMsg(allocation.errorMessage);
+      setSubmittingLeave(false);
+      return;
     }
 
-    const exceededAnnualDays =
-      leaveForm.leaveType === "PL" || leaveForm.leaveType === "UL"
-        ? Math.max(0, requestedDays - plRemaining)
-        : typeof formAnnualLimit === "number"
-        ? Math.max(0, usedAnnual + requestedDays - formAnnualLimit)
-        : 0;
-    const annualExceedWarning =
-      leaveForm.leaveType === "PL" || leaveForm.leaveType === "UL"
-        ? plRemaining <= 0
-          ? `Paid Leave quota is exhausted (0 / ${plLimit} left). All ${requestedDays} day(s) will automatically be recorded as Unpaid Leave (Loss of Pay).`
-          : exceededAnnualDays > 0
-          ? `Only ${plRemaining} Paid Leave day(s) left. The remaining ${exceededAnnualDays} day(s) beyond quota will automatically count as Unpaid Leave (Loss of Pay).`
-          : ""
-        : exceededAnnualDays > 0
-        ? `This request exceeds your annual leave balance by ${exceededAnnualDays} day(s). Exceeded day(s) will be counted as absent days if approved.`
-        : "";
+    const annualExceedWarning = allocation.warningMessage || "";
 
     if (annualExceedWarning) {
       const proceed = window.confirm(`${annualExceedWarning}\nDo you want to continue?`);
@@ -742,8 +728,13 @@ export default function EmployeePage() {
 
   // ─── Unified leave balance calculation (matches admin page logic) ─────────────
   const currentYear = new Date().getFullYear();
+  const activeQuotaYear = leaveForm.fromDate
+    ? getDateYear(leaveForm.fromDate, currentYear)
+    : (leaveQuotaYearView ?? currentYear);
+
   const leaveStats = calculateEmployeeLeaveStats({
     employeeName: currentUser?.name ?? "",
+    employeeCode: currentUser?.employeeCode || currentUser?.empCode,
     userId: currentUser?.id,
     userTotalLeaves: currentUser?.totalLeaves,
     policies,
@@ -752,15 +743,41 @@ export default function EmployeePage() {
     targetYear: currentYear,
   });
 
+  const formQuotaStats =
+    activeQuotaYear === currentYear
+      ? leaveStats
+      : calculateEmployeeLeaveStats({
+          employeeName: currentUser?.name ?? "",
+          employeeCode: currentUser?.employeeCode || currentUser?.empCode,
+          userId: currentUser?.id,
+          userTotalLeaves: currentUser?.totalLeaves,
+          policies,
+          monthlyAttendance,
+          leaveRequests: myLeaves,
+          targetYear: activeQuotaYear,
+        });
+
+  const availableQuotaYears = Array.from(
+    new Set([
+      currentYear,
+      ...monthlyAttendance
+        .map((m) => new Date("01 " + m.monthLabel).getFullYear())
+        .filter((y) => Number.isFinite(y) && y > 1900),
+      ...myLeaves
+        .map((l) => getDateYear(l.fromDate, currentYear))
+        .filter((y) => Number.isFinite(y) && y > 1900),
+    ])
+  ).sort((a, b) => b - a);
+
   const annualLimit = leaveStats.annualLimit;
   const approvedLeaveDays = leaveStats.annualTaken;
   const leavesRemaining = leaveStats.annualRemaining;
-  const slLimit = leaveStats.slLimit;
-  const slRemaining = leaveStats.slRemaining;
-  const plLimit = leaveStats.plLimit;
-  const plRemaining = leaveStats.plRemaining;
-  const clLimit = leaveStats.clLimit;
-  const clRemaining = leaveStats.clRemaining;
+  const slLimit = formQuotaStats.slLimit;
+  const slRemaining = formQuotaStats.slRemaining;
+  const plLimit = formQuotaStats.plLimit;
+  const plRemaining = formQuotaStats.plRemaining;
+  const clLimit = formQuotaStats.clLimit;
+  const clRemaining = formQuotaStats.clRemaining;
 
   useEffect(() => {
     if (!currentUser) return;
@@ -2088,28 +2105,70 @@ export default function EmployeePage() {
           const empApprovedCount = allVisibleLeaves.filter((l) => l.status === "approved" && !l.deletionRequested).length;
           const empRejectedCount = allVisibleLeaves.filter((l) => l.status === "rejected" && !l.deletionRequested).length;
           const empDeletedCount = allVisibleLeaves.filter((l) => !!l.deletionRequested).length;
+          const formAllocation =
+            leaveForm.fromDate && leaveForm.toDate && leaveForm.toDate >= leaveForm.fromDate
+              ? computeYearAwareLeaveAllocation({
+                  employeeName: currentUser.name ?? "",
+                  employeeCode: currentUser.employeeCode || currentUser.empCode,
+                  userId: currentUser.id,
+                  userTotalLeaves: currentUser.totalLeaves,
+                  policies,
+                  monthlyAttendance,
+                  leaveRequests: myLeaves,
+                  fromDate: leaveForm.fromDate,
+                  toDate: leaveForm.toDate,
+                  leaveType: leaveForm.leaveType,
+                })
+              : null;
           const selectedTypeRem =
             leaveForm.leaveType === "PL" ? plRemaining : leaveForm.leaveType === "SL" ? slRemaining : clRemaining;
-          const previewDays =
-            leaveForm.fromDate && leaveForm.toDate && leaveForm.toDate >= leaveForm.fromDate
-              ? countLeaveWorkingDays(
-                  leaveForm.fromDate,
-                  leaveForm.toDate,
-                  policies?.bankHolidays ?? [],
-                  policies?.companyHolidays ?? []
-                )
-              : 0;
+          const previewDays = formAllocation?.totalWorkingDays ?? 0;
 
           return (
           <div className="space-y-6 sm:space-y-8">
+            {/* Year Quota Switcher */}
+            {availableQuotaYears.length > 1 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-2xl px-4 py-2.5">
+                <span className="text-xs font-semibold text-slate-600">
+                  Viewing Leave Quota Year:{" "}
+                  <strong className="text-[#121214]">
+                    {activeQuotaYear}
+                    {activeQuotaYear < currentYear ? " (Previous Year / Old Quota)" : " (Current Year)"}
+                  </strong>
+                  {leaveForm.fromDate ? ` — Auto-matched to selected date (${leaveForm.fromDate})` : ""}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {availableQuotaYears.map((yr) => (
+                    <button
+                      key={yr}
+                      type="button"
+                      onClick={() => setLeaveQuotaYearView(yr)}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
+                        activeQuotaYear === yr
+                          ? "bg-[#121214] text-white"
+                          : "bg-slate-100 text-slate-600 hover:bg-[#FFF4EE] hover:text-[#B83D00]"
+                      }`}
+                    >
+                      {yr} Quota{yr < currentYear ? " (Old)" : ""}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Simple Top Leave Balance Strip */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="hris-card p-4">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Annual Balance</div>
-                <div className="text-2xl font-extrabold text-[#121214] mt-1">
-                  {leavesRemaining} <span className="text-xs font-medium text-slate-400">/ {annualLimit} left</span>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  {activeQuotaYear} Annual Balance
                 </div>
-                <div className="text-[11px] text-slate-500 mt-1">{approvedLeaveDays} day(s) used in {currentYear}</div>
+                <div className="text-2xl font-extrabold text-[#121214] mt-1">
+                  {formQuotaStats.annualRemaining}{" "}
+                  <span className="text-xs font-medium text-slate-400">/ {formQuotaStats.annualLimit} left</span>
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1">
+                  {formQuotaStats.annualTaken} day(s) used in {activeQuotaYear}
+                </div>
               </div>
               {[
                 { key: "PL", label: "Paid Leave (PL)", rem: plRemaining, limit: plLimit },
@@ -2209,21 +2268,23 @@ export default function EmployeePage() {
                   <div className={`rounded-xl px-4 py-2.5 text-xs sm:text-sm font-medium border ${
                     previewDays <= 0
                       ? "bg-amber-50 border-amber-200 text-amber-800"
-                      : (leaveForm.leaveType === "PL" || leaveForm.leaveType === "UL") && previewDays > plRemaining
-                      ? "bg-amber-50 border-amber-200 text-amber-900"
-                      : previewDays > selectedTypeRem
+                      : formAllocation?.errorMessage
                       ? "bg-rose-50 border-rose-200 text-rose-700"
+                      : formAllocation?.warningMessage || (formAllocation && formAllocation.appliedAbsent > 0)
+                      ? "bg-amber-50 border-amber-200 text-amber-900"
                       : "bg-[#FFF4EE] border-[#FFAC80]/60 text-[#B83D00]"
                   }`}>
                     {previewDays <= 0
                       ? "Selected dates contain only holidays/Sundays (0 working days)."
-                      : (leaveForm.leaveType === "PL" || leaveForm.leaveType === "UL") && plRemaining <= 0
-                      ? `Paid Leave quota is over — ${previewDays} working day(s) will automatically be submitted as Unpaid Leave (Loss of Pay).`
-                      : (leaveForm.leaveType === "PL" || leaveForm.leaveType === "UL") && previewDays > plRemaining
-                      ? `${plRemaining} day(s) from Paid Leave + ${previewDays - plRemaining} day(s) beyond quota will automatically count as Unpaid Leave (LOP).`
-                      : previewDays > selectedTypeRem
-                      ? `Selected range is ${previewDays} working day(s), which exceeds your ${leaveForm.leaveType} balance (${selectedTypeRem} left). Select Paid Leave for Unpaid Leave.`
-                      : `Requesting ${previewDays} working day(s) from ${leaveForm.leaveType} (${selectedTypeRem} available).`}
+                      : formAllocation?.errorMessage
+                      ? formAllocation.errorMessage
+                      : formAllocation?.warningMessage
+                      ? formAllocation.warningMessage
+                      : formAllocation && formAllocation.perYear.length > 1
+                      ? `Cross-year leave (${previewDays} working days): ${formAllocation.perYear
+                          .map((p) => `${p.appliedLeaves}d from ${p.year} ${leaveForm.leaveType}`)
+                          .join(" + ")}.`
+                      : `Requesting ${previewDays} working day(s) from ${activeQuotaYear} ${leaveForm.leaveType} (${selectedTypeRem} available in ${activeQuotaYear}).`}
                   </div>
                 )}
 
