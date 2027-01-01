@@ -38,7 +38,7 @@ import { sortAndFilterBySearch } from "@/lib/searchSort";
 import { calculateEmployeeLeaveStats } from "@/lib/leaveCalculation";
 import { createEmployeeReportPdfBytes } from "@/lib/employeeReportPdf";
 import { createMonthlyAttendanceReportPdfBytes, fetchPublicAssetBytes } from "@/lib/attendanceReportPdf";
-import { computeCountsFromDaily, isValidAttendanceEmployeeRow, matchAttendanceRecordToUser, mergeNormalizedAttendanceRecords, normalizeAttendanceName, resolveAttendanceRecordsWithUsers, safeLeavesCount } from "@/lib/attendanceCount";
+import { compareEmployeeCodes, computeCountsFromDaily, isValidAttendanceEmployeeRow, matchAttendanceRecordToUser, mergeNormalizedAttendanceRecords, normalizeAttendanceName, resolveAttendanceRecordsWithUsers, resolveFallbackEmployeeCode, safeLeavesCount } from "@/lib/attendanceCount";
 import { computeAttendanceFlagSummary } from "@/lib/attendanceFlags";
 import { getNextAutoPayslipScheduleLabel } from "@/lib/payslipScheduleUtils";
 import { formatHolidayDateDisplay } from "@/lib/holidayScheduleUtils";
@@ -939,7 +939,12 @@ export default function AdminPage() {
         setMonthlyAttendance(months);
         const now = new Date();
         const currentMonthLabel = now.toLocaleString("en-US", { month: "short" }) + " " + now.getFullYear();
-        setSelectedMonth((prev) => prev ?? currentMonthLabel);
+        const hasCurrent = months.some((m) => m.monthLabel === currentMonthLabel && m.fileName !== "leave-generated");
+        const uploadedMonths = months.filter((m) => m.fileName !== "leave-generated");
+        const fallbackMonthLabel =
+          (uploadedMonths.length > 0 ? uploadedMonths[uploadedMonths.length - 1].monthLabel : months[months.length - 1].monthLabel) ||
+          currentMonthLabel;
+        setSelectedMonth((prev) => prev ?? (hasCurrent ? currentMonthLabel : fallbackMonthLabel));
       } else {
         setMonthlyAttendance([]);
       }
@@ -1039,15 +1044,19 @@ export default function AdminPage() {
       const res = await fetch("/api/reset", { method: "POST" });
       if (!res.ok) return;
       const data = await res.json();
-      if (data.didReset) {
-        setYearResetMsg(
-          `🎉 New year reset complete! All employee leave counts and company holidays have been cleared for ${data.year}. Bank holidays remain — please update them in the Policies tab.`
-        );
+      if (data.didReset || data.didArchiveAttendance) {
+        if (data.didReset) {
+          setYearResetMsg(
+            `🎉 New year reset complete! Leave counts and company holidays have been refreshed for ${data.year} while preserving all historical attendance months.`
+          );
+        }
         fetchEmployees();
         fetchPolicies();
+        fetchMonthlyAttendance();
+        fetchYearHistory();
       }
     } catch { /* silently ignore */ }
-  }, [fetchEmployees, fetchPolicies]);
+  }, [fetchEmployees, fetchMonthlyAttendance, fetchPolicies, fetchYearHistory]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -3584,9 +3593,10 @@ export default function AdminPage() {
             const inExcel = new Set(rows.map((r) => normalizeName(r.empName)));
             for (const emp of activeEmployees) {
               if (!matchedUserIds.has(emp.id) && !inExcel.has(normalizeName(emp.name ?? ""))) {
-                rows.push({ empCode: (emp as any).employeeCode || (emp as any).empCode || "—", empName: emp.name, registered: true, user: emp, present: 0, taken: 0, absent: 0 });
+                rows.push({ empCode: (emp as any).employeeCode || (emp as any).empCode || resolveFallbackEmployeeCode(emp.name) || "—", empName: emp.name, registered: true, user: emp, present: 0, taken: 0, absent: 0 });
               }
             }
+            rows.sort((a, b) => compareEmployeeCodes(a.empCode, b.empCode));
           } else if (monthlyAttendance.length > 0) {
             // "All" filter — aggregate totals across every uploaded month (matching Code OR Name, active employees only)
             const aggMap = new Map<string, { empCode: string; empName: string; user: Omit<User, "password"> | null; present: number; taken: number; absent: number }>();
@@ -3625,7 +3635,7 @@ export default function AdminPage() {
               }
             }
             rows = Array.from(aggMap.values())
-              .sort((a, b) => Number(a.empCode) - Number(b.empCode))
+              .sort((a, b) => compareEmployeeCodes(a.empCode, b.empCode))
               .map((agg) => {
                 const matchedUser =
                   agg.user ??
@@ -3634,8 +3644,13 @@ export default function AdminPage() {
                     activeEmployees
                   ) ??
                   null;
+                const resolvedCode =
+                  (matchedUser && ((matchedUser as any).employeeCode || (matchedUser as any).empCode)) ||
+                  (agg.empCode && agg.empCode !== "—" ? agg.empCode : "") ||
+                  resolveFallbackEmployeeCode(matchedUser?.name || agg.empName) ||
+                  "—";
                 return {
-                  empCode: agg.empCode,
+                  empCode: resolvedCode,
                   empName: matchedUser?.name || agg.empName,
                   registered: !!matchedUser,
                   user: matchedUser,
@@ -3649,20 +3664,23 @@ export default function AdminPage() {
             const inExcel = new Set(rows.map((r) => normalizeName(r.empName)));
             for (const emp of activeEmployees) {
               if (!matchedUserIds.has(emp.id) && !inExcel.has(normalizeName(emp.name ?? ""))) {
-                rows.push({ empCode: (emp as any).employeeCode || (emp as any).empCode || "—", empName: emp.name, registered: true, user: emp, present: 0, taken: 0, absent: 0 });
+                rows.push({ empCode: (emp as any).employeeCode || (emp as any).empCode || resolveFallbackEmployeeCode(emp.name) || "—", empName: emp.name, registered: true, user: emp, present: 0, taken: 0, absent: 0 });
               }
             }
+            rows.sort((a, b) => compareEmployeeCodes(a.empCode, b.empCode));
           } else {
             // No attendance data yet — show active registered users only
-            rows = activeEmployees.map((emp) => ({
-              empCode: (emp as any).employeeCode || (emp as any).empCode || "—",
-              empName: emp.name,
-              registered: true,
-              user: emp,
-              present: 0,
-              taken: 0,
-              absent: 0,
-            }));
+            rows = activeEmployees
+              .map((emp) => ({
+                empCode: (emp as any).employeeCode || (emp as any).empCode || resolveFallbackEmployeeCode(emp.name) || "—",
+                empName: emp.name,
+                registered: true,
+                user: emp,
+                present: 0,
+                taken: 0,
+                absent: 0,
+              }))
+              .sort((a, b) => compareEmployeeCodes(a.empCode, b.empCode));
           }
 
           const empSearchNorm = normalizeName(globalSearch);
@@ -4858,37 +4876,50 @@ export default function AdminPage() {
               monthLabel: selectedMonth,
               fileName: "manual-entry",
               rawRange: "",
-              records: activeEmployees.map(emp => ({
-                employeeCode: emp.employeeCode || "—",
-                employeeName: emp.name,
-                present: 0,
-                absent: 0,
-                leaves: 0,
-                balance: emp.totalLeaves ?? (policies?.annualLeaves ?? 0),
-                daily: []
-              }))
-            };
-          } else if (activeMonthData && selectedMonth) {
-            // Exclude ex-employees who left prior to this month, and ensure all active employees are present
-            const filteredMonthRecords = activeMonthData.records.filter(
-              (r) => !isExExcludedForSelectedMonth(r.employeeName, selectedMonth)
-            );
-            const inMonth = new Set(filteredMonthRecords.map(r => normalizeName(r.employeeName)));
-            const missing = activeEmployees.filter(emp => !inMonth.has(normalizeName(emp.name)));
-            activeMonthData = {
-              ...activeMonthData,
-              records: [
-                ...filteredMonthRecords,
-                ...missing.map(emp => ({
-                  employeeCode: emp.employeeCode || "—",
+              records: activeEmployees
+                .map((emp) => ({
+                  employeeCode: (emp as any).employeeCode || (emp as any).empCode || resolveFallbackEmployeeCode(emp.name) || "—",
                   employeeName: emp.name,
                   present: 0,
                   absent: 0,
                   leaves: 0,
                   balance: emp.totalLeaves ?? (policies?.annualLeaves ?? 0),
-                  daily: []
+                  daily: [],
                 }))
-              ]
+                .sort((a, b) => compareEmployeeCodes(a.employeeCode, b.employeeCode)),
+            };
+          } else if (activeMonthData && selectedMonth) {
+            // Resolve records against active employees (Code OR Name), exclude ex-employees who left prior to this month, and fill missing active employees
+            const resolvedMonthRecords = resolveAttendanceRecordsWithUsers(
+              activeMonthData.records.filter(
+                (r) => !isExExcludedForSelectedMonth(r.employeeName, selectedMonth)
+              ),
+              employees,
+              selectedMonth
+            );
+            const matchedIds = new Set(
+              resolvedMonthRecords
+                .map((r) => matchAttendanceRecordToUser({ employeeCode: r.employeeCode, employeeName: r.employeeName }, activeEmployees)?.id)
+                .filter(Boolean)
+            );
+            const inMonth = new Set(resolvedMonthRecords.map((r) => normalizeName(r.employeeName)));
+            const missing = activeEmployees.filter(
+              (emp) => !matchedIds.has(emp.id) && !inMonth.has(normalizeName(emp.name))
+            );
+            activeMonthData = {
+              ...activeMonthData,
+              records: [
+                ...resolvedMonthRecords,
+                ...missing.map((emp) => ({
+                  employeeCode: (emp as any).employeeCode || (emp as any).empCode || resolveFallbackEmployeeCode(emp.name) || "—",
+                  employeeName: emp.name,
+                  present: 0,
+                  absent: 0,
+                  leaves: 0,
+                  balance: emp.totalLeaves ?? (policies?.annualLeaves ?? 0),
+                  daily: [],
+                })),
+              ].sort((a, b) => compareEmployeeCodes(a.employeeCode, b.employeeCode)),
             };
           }
 
@@ -5084,28 +5115,54 @@ export default function AdminPage() {
                 </div>
               )}
 
-              {/* Month selector */}
-              <div className="flex items-center gap-3 mt-4 mb-4 flex-wrap">
-                <label className="text-sm font-medium text-gray-600 whitespace-nowrap">Month:</label>
-                <input
-                  type="month"
-                  value={selectedMonthInputValue}
-                  onChange={(e) => {
-                    if (!e.target.value) { setSelectedMonth(null); setAttendanceSearch(""); return; }
-                    const d = new Date(e.target.value + "-01");
-                    const label = d.toLocaleString("en-US", { month: "short" }) + " " + d.getFullYear();
-                    setSelectedMonth(label);
-                    setAttendanceSearch("");
-                  }}
-                  className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
-                />
-                {selectedMonth && (
-                  <button
-                    onClick={() => { setSelectedMonth(null); setAttendanceSearch(""); }}
-                    className="text-xs text-[#FF5800] hover:text-[#B83D00] underline"
-                  >
-                    Clear
-                  </button>
+              {/* Month selector + quick month pills */}
+              <div className="flex flex-col gap-2.5 mt-4 mb-4">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <label className="text-sm font-medium text-gray-600 whitespace-nowrap">Month:</label>
+                  <input
+                    type="month"
+                    value={selectedMonthInputValue}
+                    onChange={(e) => {
+                      if (!e.target.value) { setSelectedMonth(null); setAttendanceSearch(""); return; }
+                      const d = new Date(e.target.value + "-01");
+                      const label = d.toLocaleString("en-US", { month: "short" }) + " " + d.getFullYear();
+                      setSelectedMonth(label);
+                      setAttendanceSearch("");
+                    }}
+                    className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FF5800]"
+                  />
+                  {selectedMonth && (
+                    <button
+                      onClick={() => { setSelectedMonth(null); setAttendanceSearch(""); }}
+                      className="text-xs text-[#FF5800] hover:text-[#B83D00] underline"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                {monthlyAttendance.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs font-medium text-gray-400 mr-1">Uploaded:</span>
+                    {[...monthlyAttendance]
+                      .sort((a, b) => new Date("01 " + b.monthLabel).getTime() - new Date("01 " + a.monthLabel).getTime())
+                      .map((m) => (
+                        <button
+                          key={m.monthLabel}
+                          type="button"
+                          onClick={() => {
+                            setSelectedMonth(m.monthLabel);
+                            setAttendanceSearch("");
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                            selectedMonth === m.monthLabel
+                              ? "bg-[#121214] text-white"
+                              : "bg-gray-100 hover:bg-[#FFF4EE] text-gray-700 hover:text-[#B83D00]"
+                          }`}
+                        >
+                          {m.monthLabel}
+                        </button>
+                      ))}
+                  </div>
                 )}
               </div>
 
@@ -7820,19 +7877,34 @@ export default function AdminPage() {
             const monthsToUse = historyMonthFilter
               ? selectedYearData.months.filter((m) => m.monthLabel === historyMonthFilter)
               : selectedYearData.months;
-            const aggMap = new Map<string, { empCode: string; empName: string; present: number; taken: number; absent: number }>();
+            const aggMap = new Map<string, { empCode: string; empName: string; user: Omit<User, "password"> | null; present: number; taken: number; absent: number }>();
             for (const month of monthsToUse) {
-              for (const rec of month.records) {
+              for (const rec of resolveAttendanceRecordsWithUsers(month.records as AttRec[], employees, month.monthLabel)) {
+                const matchedUser = matchAttendanceRecordToUser(
+                  { employeeCode: rec.employeeCode, employeeName: rec.employeeName },
+                  employees
+                );
+                const displayName = matchedUser?.name || rec.employeeName;
+                const displayCode =
+                  (matchedUser && ((matchedUser as any).employeeCode || (matchedUser as any).empCode)) ||
+                  (rec.employeeCode && rec.employeeCode !== "—" ? rec.employeeCode : "") ||
+                  resolveFallbackEmployeeCode(displayName) ||
+                  "—";
+                const key = matchedUser?.id ? `uid:${matchedUser.id}` : normalizeName(displayName);
                 const safeLv = safeLeaves(rec as any, month.monthLabel);
-                const ex = aggMap.get(rec.employeeCode);
+                const ex = aggMap.get(key);
                 if (ex) {
                   ex.present += rec.present;
                   ex.taken   += safeLv;
                   ex.absent  += rec.absent;
+                  if ((!ex.empCode || ex.empCode === "—") && displayCode && displayCode !== "—") {
+                    ex.empCode = displayCode;
+                  }
                 } else {
-                  aggMap.set(rec.employeeCode, {
-                    empCode: rec.employeeCode,
-                    empName: rec.employeeName,
+                  aggMap.set(key, {
+                    empCode: displayCode,
+                    empName: displayName,
+                    user: matchedUser,
                     present: rec.present,
                     taken:   safeLv,
                     absent:  rec.absent,
@@ -7841,14 +7913,18 @@ export default function AdminPage() {
               }
             }
             historyRows = Array.from(aggMap.values())
-              .sort((a, b) => Number(a.empCode) - Number(b.empCode))
+              .sort((a, b) => compareEmployeeCodes(a.empCode, b.empCode))
               .map((agg) => {
-                const matchedUser = employees.find(
-                  (u) => u.name?.trim().toLowerCase() === agg.empName?.trim().toLowerCase()
-                ) ?? null;
+                const matchedUser =
+                  agg.user ??
+                  matchAttendanceRecordToUser(
+                    { employeeCode: agg.empCode, employeeName: agg.empName },
+                    employees
+                  ) ??
+                  null;
                 return {
                   empCode: agg.empCode,
-                  empName: agg.empName,
+                  empName: matchedUser?.name || agg.empName,
                   registered: !!matchedUser,
                   user: matchedUser,
                   present: agg.present,

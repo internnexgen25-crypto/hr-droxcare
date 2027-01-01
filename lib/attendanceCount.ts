@@ -103,6 +103,72 @@ export function matchAttendanceRecordToUser<T extends AttendanceUserCandidate>(
   return null;
 }
 
+/** Historical & roster employee code fallback map when an attendance sheet/profile has blank or "—" code. */
+export const KNOWN_HISTORICAL_EMPLOYEE_CODES: Record<string, string> = {
+  "akshay parakh": "1",
+  "kunal poojari": "2",
+  "anaya dhuri": "3",
+  "anaya anand dhuri": "3",
+  "shweta tiwari": "4",
+  "juhi singh": "5",
+  "dharam mehra": "6",
+  "jash bharat chothani": "7",
+  "priya sharma": "8",
+  "vijaya": "9",
+  "akansha": "10",
+  "priya tiwari": "11",
+  "abhishek mishra": "12",
+  "raj ranka": "14",
+  "vishal sahu": "15",
+  "vaishali vemdala": "16",
+  "ravindra morya": "17",
+  "ketan sir": "18",
+  "maid": "19",
+  "sushila parasnath boudh": "19",
+  "krunal": "20",
+  "jenil sir": "21",
+  "hasmukh bhai": "22",
+  "pandurang": "23",
+  "pandurang r. darute": "23",
+  "sunny": "24",
+  "sunny s.gupta": "24",
+  "pralhad": "25",
+  "pralhad bhiku khot": "25",
+  "nilesh mistry": "26",
+  "nilesh ramanlal mistry": "26",
+  "intern@employee": "INT-01",
+  "akshay admin": "ADM-01",
+  "raj admin": "ADM-02",
+  "krunal admin": "ADM-03",
+  "intern admin": "ADM-04",
+};
+
+/** Resolve a canonical employee code fallback for a known employee name, or "" if unknown. */
+export function resolveFallbackEmployeeCode(name?: string | null): string {
+  const norm = normalizeAttendanceName(String(name ?? ""));
+  if (!norm) return "";
+  return KNOWN_HISTORICAL_EMPLOYEE_CODES[norm] || "";
+}
+
+/** Natural sort comparator for employee codes: numeric codes (1..N) first, then INT-*, then ADM-*, then others. */
+export function compareEmployeeCodes(a?: string | null, b?: string | null): number {
+  const ca = normalizeEmployeeCodeKey(a);
+  const cb = normalizeEmployeeCodeKey(b);
+  if (!ca && !cb) return 0;
+  if (!ca) return 1;
+  if (!cb) return -1;
+  const na = /^\d+$/.test(ca) ? Number(ca) : null;
+  const nb = /^\d+$/.test(cb) ? Number(cb) : null;
+  if (na !== null && nb !== null) return na - nb;
+  if (na !== null) return -1;
+  if (nb !== null) return 1;
+  const groupRank = (c: string) => (c.startsWith("INT-") ? 1 : c.startsWith("ADM-") ? 2 : 3);
+  const ga = groupRank(ca);
+  const gb = groupRank(cb);
+  if (ga !== gb) return ga - gb;
+  return ca.localeCompare(cb, undefined, { numeric: true });
+}
+
 /** Numeric biometric slot / non-employee Excel upload artifacts to exclude from attendance & employee lists. */
 export const NON_EMPLOYEE_ESSL_NAMES = new Set([
   "25",
@@ -389,15 +455,21 @@ export function resolveAttendanceRecordsWithUsers<
     if (matched) {
       const canonicalCode = normalizeEmployeeCodeKey(matched.employeeCode ?? matched.empCode);
       const rawRecCode = normalizeEmployeeCodeKey(rec.employeeCode);
+      const fallbackCode = resolveFallbackEmployeeCode(matched.name || rec.employeeName);
       resolved.push({
         ...rec,
-        employeeCode: canonicalCode || rawRecCode || rec.employeeCode || "—",
+        employeeCode: canonicalCode || rawRecCode || fallbackCode || rec.employeeCode || "—",
         employeeName: resolveCanonicalDisplayName(String(matched.name || rec.employeeName)),
       });
       continue;
     }
     if (isValidAttendanceEmployeeRow({ employeeName: rec.employeeName, employeeCode: rec.employeeCode })) {
-      resolved.push(rec);
+      const rawRecCode = normalizeEmployeeCodeKey(rec.employeeCode);
+      const fallbackCode = resolveFallbackEmployeeCode(rec.employeeName);
+      resolved.push({
+        ...rec,
+        employeeCode: rawRecCode || fallbackCode || rec.employeeCode || "—",
+      });
     }
   }
   return mergeNormalizedAttendanceRecords(resolved, monthLabel);

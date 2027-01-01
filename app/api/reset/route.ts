@@ -27,27 +27,37 @@ export async function POST(req: NextRequest) {
       didReset = true;
     }
 
-    // Attendance archive (once per year)
+    // Attendance archive (once per year) — snapshot ended year's attendance into yearHistory WITHOUT deleting monthlyAttendance
     const lastArchiveYear = (policies?.lastAttendanceArchiveYear as number | undefined) ?? 0;
     if (lastArchiveYear === 0) {
       // First-time setup: just record current year, never archive on first run
       await updateDoc("policies", "default", { lastAttendanceArchiveYear: currentYear });
     } else if (lastArchiveYear < currentYear) {
-      // Genuinely crossed into a new year -- archive previous year's data
-      const monthlyDocs = await getCollection("monthlyAttendance");
-      if (monthlyDocs.length > 0) {
+      const monthlyDocs = await getCollection<{ monthLabel?: string }>("monthlyAttendance");
+      const yearMonths = monthlyDocs.filter((d) => {
+        const parsed = new Date("01 " + String(d.monthLabel ?? ""));
+        return !Number.isNaN(parsed.getTime()) && parsed.getFullYear() <= lastArchiveYear;
+      });
+      if (yearMonths.length > 0) {
         archivedYear = lastArchiveYear;
-        const months = monthlyDocs.map((d) => {
+        const months = yearMonths.map((d) => {
           const { id, ...rest } = d as Record<string, unknown> & { id: string };
           void id;
           return rest;
         });
-        const existing = await getDoc<{ year: number; months: unknown[] }>("yearHistory", String(archivedYear));
-        const mergedMonths = existing ? [...(existing.months ?? []), ...months] : months;
-        await updateDoc("yearHistory", String(archivedYear), { year: archivedYear, months: mergedMonths });
-        for (const doc of monthlyDocs) {
-          await deleteDoc("monthlyAttendance", doc.id);
+        const existing = await getDoc<{ year: number; months: Array<{ monthLabel?: string }> }>("yearHistory", String(archivedYear));
+        const byMonth = new Map<string, unknown>();
+        for (const m of existing?.months ?? []) {
+          if (m?.monthLabel) byMonth.set(String(m.monthLabel), m);
         }
+        for (const m of months) {
+          const lbl = String((m as { monthLabel?: string }).monthLabel ?? "");
+          if (lbl) byMonth.set(lbl, m);
+        }
+        await updateDoc("yearHistory", String(archivedYear), {
+          year: archivedYear,
+          months: Array.from(byMonth.values()),
+        });
         didArchiveAttendance = true;
       }
       await updateDoc("policies", "default", { lastAttendanceArchiveYear: currentYear });

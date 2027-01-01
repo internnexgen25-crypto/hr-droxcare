@@ -1827,6 +1827,20 @@ console.log("[PASS] leave quota & exhaustion capping tests");
   assert.strictEqual(jashCfg.basic, 1500);
   assert.strictEqual(jashCfg.email, "jashthakkar77@gmail.com");
   console.log("[PASS] eSSL non-employee filtering, Jash Intern config & Code-or-Name matching tests");
+
+  // 41. Complete employee code mapping, code sorting & non-destructive year-end archive checks
+  assert.strictEqual(attCountMod.resolveFallbackEmployeeCode("PRALHAD"), "25");
+  assert.strictEqual(attCountMod.resolveFallbackEmployeeCode("KUNAL POOJARI"), "2");
+  assert.strictEqual(attCountMod.resolveFallbackEmployeeCode("Nilesh Mistry"), "26");
+  assert.strictEqual(attCountMod.resolveFallbackEmployeeCode("intern@employee"), "INT-01");
+  assert.strictEqual(attCountMod.resolveFallbackEmployeeCode("Krunal admin"), "ADM-03");
+  const sortedCodes = ["ADM-02", "INT-01", "26", "2", "—", "10"].sort((a, b) =>
+    attCountMod.compareEmployeeCodes(a, b)
+  );
+  assert.deepStrictEqual(sortedCodes, ["2", "10", "26", "INT-01", "ADM-02", "—"]);
+  const resetSrc = fs.readFileSync(path.join(process.cwd(), "app/api/reset/route.ts"), "utf8");
+  assert(!resetSrc.includes('deleteDoc("monthlyAttendance"'), "Year reset must not delete monthlyAttendance");
+  console.log("[PASS] Complete employee code mapping, sorting & non-destructive year-reset tests");
 })().catch((err) => {
   console.error(err);
   process.exit(1);
